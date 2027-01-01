@@ -25,7 +25,7 @@ hidapi = { version = "2", default-features = false }
 version = "0.36"
 optional = true
 default-features = false
-features = ["glow"]
+features = ["glow", "x11", "wayland"]
 
 [features]
 gui = ["dep:eframe", "dep:tray-icon"]

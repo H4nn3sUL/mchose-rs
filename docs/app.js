@@ -1,11 +1,18 @@
 const $ = (id) => document.getElementById(id);
 const VENDORS = [0x3837, 0x5253];
+const FILTERS = [
+  { vendorId: 0x3837, usagePage: 0xff01 },
+  { vendorId: 0x5253, usagePage: 0xff01 },
+  { vendorId: 0x3837, usagePage: 0xff00 },
+  { vendorId: 0x5253, usagePage: 0xff00 },
+];
 const L7 = [125, 500, 1000, 2000, 4000, 8000];
 const G3 = [125, 250, 500, 1000];
 let device = null;
 let family = "l7";
 let bridge = false;
 let state = null;
+let transport = "feature";
 
 function local() {
   return location.hostname === "127.0.0.1" || location.hostname === "localhost";
@@ -36,23 +43,55 @@ async function boot() {
     $("connect").disabled = true;
     return;
   }
-  $("notice").textContent = "Chrome, Edge, Opera and Brave talk to the mouse directly. Firefox: run mchose web.";
+  $("notice").textContent = "Pick the vendor interface, not the paired mouse (“gekoppelt”). Close the desktop window first. Firefox: run mchose web.";
   $("connect").onclick = connect;
-  const granted = await navigator.hid.getDevices();
-  const hit = granted.find((d) => VENDORS.includes(d.vendorId));
-  if (hit) {
-    device = hit;
+  const granted = (await navigator.hid.getDevices()).filter(hasConfig);
+  if (granted[0]) {
+    device = granted[0];
     await device.open();
     await refresh();
   }
 }
 
+function reportsOf(dev) {
+  return (dev.collections || []).flatMap((c) => [
+    ...(c.featureReports || []),
+    ...(c.inputReports || []),
+    ...(c.outputReports || []),
+  ]);
+}
+
+function hasConfig(dev) {
+  if (!dev || !VENDORS.includes(dev.vendorId)) return false;
+  const cols = dev.collections || [];
+  if (cols.some((c) => c.usagePage === 0xff01 || c.usagePage === 0xff00)) return true;
+  const ids = reportsOf(dev).map((r) => r.reportId);
+  return ids.includes(0x11) || ids.includes(0x12) || ids.includes(0x4d);
+}
+
+function explain(err) {
+  const msg = String((err && err.message) || err || "");
+  if (/failed to write the report|notallowed|no device/i.test(msg)) {
+    return "Failed to write the report. That entry is the mouse pointer, not the config interface. Close the mchose window, replug the receiver, then pick the vendor interface (FF01), not “gekoppelt”. If only that one line appears, run mchose web and open http://127.0.0.1:9847.";
+  }
+  return msg;
+}
+
 async function connect() {
-  const list = await navigator.hid.requestDevice({
-    filters: VENDORS.map((vendorId) => ({ vendorId })),
-  });
-  device = list[0];
-  if (!device) return;
+  let list = [];
+  try {
+    list = await navigator.hid.requestDevice({ filters: FILTERS });
+  } catch (e) {
+    $("notice").textContent = explain(e);
+    return;
+  }
+  const hit = list.find(hasConfig);
+  if (!hit) {
+    $("notice").textContent = explain(new Error("no device"));
+    return;
+  }
+  device = hit;
+  transport = "feature";
   await device.open();
   await refresh();
 }
@@ -65,23 +104,60 @@ function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
 }
 
+async function writeHid(report, bytes) {
+  if (transport !== "output") {
+    try {
+      await device.sendFeatureReport(report, bytes);
+      transport = "feature";
+      return;
+    } catch (e) {
+      if (transport === "feature") transport = "output";
+      else throw e;
+    }
+  }
+  await device.sendReport(report, bytes);
+}
+
+async function readHid(report) {
+  if (transport === "feature") {
+    return new Uint8Array(await device.receiveFeatureReport(report));
+  }
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      device.removeEventListener("inputreport", on);
+      reject(new Error("no reply"));
+    }, 500);
+    const on = (event) => {
+      if (event.reportId !== report) return;
+      clearTimeout(timer);
+      device.removeEventListener("inputreport", on);
+      const body = new Uint8Array(event.data.buffer);
+      const out = new Uint8Array(body.length + 1);
+      out[0] = event.reportId;
+      out.set(body, 1);
+      resolve(out);
+    };
+    device.addEventListener("inputreport", on);
+  });
+}
+
 async function l7Request(report, payload, len) {
   const raw = new Uint8Array(len);
   raw.fill(0xff);
   payload.forEach((b, i) => { raw[i] = b; });
-  const wire = xor(Array.from(raw));
+  const wire = new Uint8Array(xor(Array.from(raw)));
   let last = null;
   for (let attempt = 0; attempt < 6; attempt++) {
     if (attempt) await sleep(30 * (attempt + 1));
-    await device.sendFeatureReport(report, new Uint8Array(wire));
-    await sleep(20);
-    const reply = new Uint8Array(await device.receiveFeatureReport(report));
+    await writeHid(report, wire);
+    await sleep(25);
+    const reply = await readHid(report);
     const body = Array.from(reply).slice(1);
     const plain = xor(body);
     last = plain;
     if (plain[0] === payload[0] && plain.slice(1).some((b) => b !== 0)) return plain.slice(1);
   }
-  throw new Error("no reply" + (last ? "" : ""));
+  throw new Error(last ? "no reply" : "no reply");
 }
 
 function u16(b, i) {
@@ -105,12 +181,19 @@ function detect() {
 
 async function l7Hid() {
   const id = await l7Request(0x11, [0x06], 20);
-  const fw = await l7Request(0x11, [0x04], 20);
+  let firmware = "";
+  try {
+    const fw = await l7Request(0x11, [0x04, 0x00], 20);
+    const n = Math.min(fw[0] || 0, Math.max(0, fw.length - 1));
+    firmware = String.fromCharCode(...fw.slice(1, 1 + n)).replace(/\0+$/g, "");
+  } catch (_) {}
   const cfg = await l7Request(0x12, [0x67], 64);
-  const wireless = id[0] === 1;
-  const stage = (wireless ? cfg[1] : cfg[0]) & 0x0f;
-  const rateI = (wireless ? cfg[1] : cfg[0]) >> 4;
-  const sensor = cfg[16];
+  const mode = id[8] & 7;
+  const wireless = mode === 1;
+  const packed = wireless ? cfg[2] : cfg[1];
+  const stage = packed & 0x0f;
+  const rateI = packed >> 4;
+  const sensor = cfg[17];
   let light = null;
   try {
     const lit = await l7Request(0x11, [0x1b], 20);
@@ -123,22 +206,22 @@ async function l7Hid() {
     present: true,
     model: device.productName || "MCHOSE",
     family: "l7",
-    firmware: String((fw[0] << 8) | fw[1] || fw[0]),
-    battery: id[2] ?? 0,
-    charging: !!id[3],
-    link: ["wired", "2.4 GHz", "bluetooth"][id[0]] || "unknown",
-    online: true,
-    dpi: u16(cfg, 3 + stage * 2),
+    firmware,
+    battery: id[9] ?? 0,
+    charging: !!id[10],
+    link: ["wired", "2.4 GHz", "bluetooth"][mode] || "unknown",
+    online: !!(id[8] & 8),
+    dpi: u16(cfg, 4 + stage * 2),
     stage,
     rates: L7,
     rate: L7[rateI] || 0,
-    sleep: cfg[18],
-    debounce: cfg[17],
+    sleep: cfg[19],
+    debounce: cfg[18],
     lod: sensor & 3,
     ripple: !!(sensor & 4),
     angle: !!(sensor & 8),
     motion: !!(sensor & 16),
-    profile: cfg[0] > 5 ? 0 : (cfg[0] & 7),
+    profile: cfg[0] & 7,
     profiles: 3,
     light,
   };
@@ -222,7 +305,7 @@ async function refresh() {
   try {
     state = bridge ? await (await fetch("/api/state")).json() : await hidState();
   } catch (e) {
-    $("notice").textContent = String(e.message || e);
+    $("notice").textContent = explain(e);
     state = { present: false, error: String(e.message || e) };
   }
   render();
@@ -241,7 +324,7 @@ async function apply(patch) {
       return;
     }
   } catch (e) {
-    $("notice").textContent = String(e.message || e);
+    $("notice").textContent = explain(e);
   }
   render();
 }
@@ -252,23 +335,27 @@ async function hidApply(patch) {
   }
   if (patch.dpi != null) {
     const cfg = await l7Request(0x12, [0x67], 64);
-    const stage = cfg[0] & 0x0f;
+    const stage = ((state && state.link === "2.4 GHz" ? cfg[2] : cfg[1]) & 0x0f);
+    const count = Math.min(6, Math.max(1, cfg[16] || 6));
     const body = [0x40, stage, stage, 0];
     for (let i = 0; i < 6; i++) {
-      const v = i === stage ? patch.dpi : u16(cfg, 3 + i * 2);
+      const v = i === stage ? patch.dpi : u16(cfg, 4 + i * 2);
       body.push(v & 0xff, v >> 8);
     }
-    let sum = 0;
-    for (let i = 4; i < body.length; i += 2) sum = (sum + (body[i] | (body[i + 1] << 8))) & 0xffff;
-    body.push(sum & 0xff, sum >> 8);
-    await l7Request(0x11, body, 20);
+    body.push(count, 0xff);
+    for (let i = 0; i < 6; i++) {
+      const y = u16(cfg, 51 + i * 2) || u16(cfg, 4 + i * 2);
+      const v = i === stage ? patch.dpi : y;
+      body.push(v & 0xff, v >> 8);
+    }
+    await l7Request(0x12, body, 64);
   }
   if (patch.rate != null) {
     const idx = L7.indexOf(patch.rate);
     if (idx < 0) throw new Error("unsupported rate");
     await l7Request(0x11, [0x41, idx, idx], 20);
   }
-  if (patch.sleep != null) await l7Request(0x11, [0x0a, patch.sleep], 20);
+  if (patch.sleep != null) await l7Request(0x11, [0x0a, patch.sleep > 0 ? 1 : 0, patch.sleep], 20);
   if (patch.debounce != null) await l7Request(0x11, [0x43, patch.debounce], 20);
   if (patch.profile != null) await l7Request(0x11, [0x58, patch.profile], 20);
   if (patch.light) {
