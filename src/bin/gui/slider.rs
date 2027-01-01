@@ -312,7 +312,7 @@ fn show_slider(
         ui.painter().rect_stroke(
             r.rect.expand(2.0),
             CornerRadius::same(6),
-            Stroke::new(1.5, super::HOT.gamma_multiply(0.75)),
+            Stroke::new(1.5, super::hot().gamma_multiply(0.75)),
             StrokeKind::Outside,
         );
 
@@ -414,14 +414,14 @@ fn show_readout(
 
         let hovered = resp.hovered();
         let fill_color = if hovered {
-            super::CHIP
+            super::chip_fill()
         } else {
-            super::CHIP.gamma_multiply(0.45)
+            super::chip_fill().gamma_multiply(0.45)
         };
         let stroke_color = if hovered {
-            super::LINE
+            super::line()
         } else {
-            super::LINE.gamma_multiply(0.4)
+            super::line().gamma_multiply(0.4)
         };
 
         ui.painter()
@@ -434,7 +434,7 @@ fn show_readout(
         );
 
         let text = format_slider_value(*val, suffix, zero_text);
-        let text_color = if hovered { super::TEXT } else { super::MUTED };
+        let text_color = if hovered { super::ink() } else { super::muted() };
         ui.painter().text(
             rect.right_center() - Vec2::new(6.0, 0.0),
             Align2::RIGHT_CENTER,
@@ -460,7 +460,7 @@ fn show_readout(
                 .desired_width((readout_width - 10.0).max(28.0))
                 .horizontal_align(Align::RIGHT)
                 .font(FontId::proportional(12.0))
-                .text_color(super::TEXT),
+                .text_color(super::ink()),
         );
 
         if mem.select_all {

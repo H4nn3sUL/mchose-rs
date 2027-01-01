@@ -28,20 +28,13 @@ use std::thread;
 
 #[path = "gui/slider.rs"]
 mod slider;
+#[path = "gui/theme.rs"]
+mod theme;
 use slider::EditableSlider;
 
 const RATES: [u32; 6] = [125, 500, 1000, 2000, 4000, 8000];
 
-// Original project palette — intentionally unchanged.
-const BG: Color32 = Color32::from_rgb(0x0B, 0x09, 0x10);
-const CARD: Color32 = Color32::from_rgb(0x15, 0x12, 0x21);
-const CHIP: Color32 = Color32::from_rgb(0x1F, 0x1B, 0x2E);
-const LINE: Color32 = Color32::from_rgb(0x2E, 0x27, 0x45);
-const TEXT: Color32 = Color32::from_rgb(0xED, 0xE9, 0xF5);
-const MUTED: Color32 = Color32::from_rgb(0x87, 0x80, 0x99);
-const ACCENT: Color32 = Color32::from_rgb(0x78, 0x3E, 0xCD);
-const HOT: Color32 = Color32::from_rgb(0xD7, 0x9B, 0xFC);
-const BAD: Color32 = Color32::from_rgb(0xE0, 0x62, 0x5A);
+use theme::{accent, bad, bg, card_bg, chip_fill, hot, ink, line, muted, on_accent};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -956,45 +949,104 @@ impl eframe::App for App {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::CancelClose);
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Visible(false));
         }
+        theme::apply(ui.ctx());
         Frame::new()
-            .fill(BG)
-            .inner_margin(Margin::symmetric(24, 20))
+            .fill(bg())
+            .inner_margin(Margin::symmetric(18, 16))
             .show(ui, |ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(10.0, 10.0);
-                self.header(ui);
-                if let Some(e) = self.error.clone() {
-                    self.notice(ui, &e, BAD);
-                } else if let Some(s) = self.status.clone() {
-                    self.notice(ui, &s, HOT);
-                }
-                if !self.state.present {
-                    ui.add_space(10.0);
-                    ui.label(RichText::new("Reading the mouse…").color(MUTED));
-                    return;
-                }
-                ui.add_space(4.0);
-                if self.state.family != Family::G3 {
-                    self.onboard_strip(ui);
-                }
-                self.tab_bar(ui);
-                ui.add_space(4.0);
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing = Vec2::new(10.0, 8.0);
-                        match self.tab {
-                            Tab::Buttons => self.buttons_tab(ui),
-                            Tab::Dpi => self.dpi_tab(ui),
-                            Tab::Lighting => self.lighting_tab(ui),
-                            Tab::Performance => self.performance_tab(ui),
-                            Tab::Other => self.other_tab(ui),
-                        }
+                ui.spacing_mut().item_spacing = Vec2::new(12.0, 10.0);
+                ui.horizontal_top(|ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(228.0);
+                        self.side(ui);
                     });
+                    ui.add_space(8.0);
+                    ui.vertical(|ui| {
+                        self.header(ui);
+                        if let Some(e) = self.error.clone() {
+                            self.notice(ui, &e, bad());
+                        } else if let Some(s) = self.status.clone() {
+                            self.notice(ui, &s, hot());
+                        }
+                        if !self.state.present {
+                            ui.add_space(8.0);
+                            ui.label(RichText::new("Looking for a MCHOSE mouse…").color(muted()));
+                            return;
+                        }
+                        self.tab_bar(ui);
+                        egui::ScrollArea::vertical()
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing = Vec2::new(10.0, 8.0);
+                                match self.tab {
+                                    Tab::Buttons => self.buttons_tab(ui),
+                                    Tab::Dpi => self.dpi_tab(ui),
+                                    Tab::Lighting => self.lighting_tab(ui),
+                                    Tab::Performance => self.performance_tab(ui),
+                                    Tab::Other => self.other_tab(ui),
+                                }
+                            });
+                    });
+                });
             });
     }
 }
 
 impl App {
+    fn side(&mut self, ui: &mut egui::Ui) {
+        card(ui, |ui| {
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 168.0), egui::Sense::hover());
+            theme::paint_mouse(ui.painter(), rect.shrink(8.0));
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(if self.state.present {
+                    self.state.model.as_str()
+                } else {
+                    "No mouse"
+                })
+                .color(ink())
+                .size(16.0)
+                .strong(),
+            );
+            if self.state.present {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("{}%", self.state.battery))
+                            .color(theme::good())
+                            .size(12.0),
+                    );
+                    ui.label(RichText::new(&self.state.link).color(muted()).size(12.0));
+                });
+            }
+        });
+        ui.add_space(8.0);
+        ui.label(RichText::new("Appearance").color(muted()).size(11.0));
+        ui.horizontal(|ui| {
+            if chip(ui, "Light", theme::is_light(), 70.0).clicked() {
+                theme::set_light(true);
+                save_appearance();
+            }
+            if chip(ui, "Dark", !theme::is_light(), 70.0).clicked() {
+                theme::set_light(false);
+                save_appearance();
+            }
+        });
+        ui.horizontal(|ui| {
+            for shape in 0..3 {
+                let active = theme::shape() == shape;
+                if chip(ui, theme::shape_name(shape), active, 68.0).clicked() {
+                    theme::set_shape(shape);
+                    save_appearance();
+                }
+            }
+        });
+        if self.state.present && self.state.family != Family::G3 {
+            ui.add_space(6.0);
+            ui.label(RichText::new("Onboard").color(muted()).size(11.0));
+            self.onboard_strip(ui);
+        }
+    }
+
     fn header(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.label(
@@ -1003,12 +1055,12 @@ impl App {
                 } else {
                     "mchose"
                 })
-                .color(TEXT)
+                .color(ink())
                 .size(18.0),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if self.busy {
-                    ui.add(egui::Spinner::new().size(12.0).color(MUTED));
+                    ui.add(egui::Spinner::new().size(12.0).color(muted()));
                     ui.add_space(6.0);
                 }
                 if self.state.present {
@@ -1021,11 +1073,11 @@ impl App {
                         self.state.battery,
                         if self.state.charging { " charging" } else { "" }
                     );
-                    ui.label(RichText::new(battery).color(MUTED).size(12.0));
+                    ui.label(RichText::new(battery).color(muted()).size(12.0));
                     ui.add_space(8.0);
                     ui.label(
                         RichText::new(&self.state.link)
-                            .color(if self.state.online { MUTED } else { BAD })
+                            .color(if self.state.online { muted() } else { bad() })
                             .size(12.0),
                     );
                 }
@@ -1040,7 +1092,7 @@ impl App {
                     self.state.firmware, self.state.receiver_fw
                 )
             };
-            ui.label(RichText::new(fw).color(MUTED).size(11.0));
+            ui.label(RichText::new(fw).color(muted()).size(11.0));
         }
     }
 
@@ -1113,7 +1165,7 @@ impl App {
                     }
                     ui.label(
                         RichText::new(binding.label_for(slot))
-                            .color(if selected { HOT } else { TEXT })
+                            .color(if selected { hot() } else { ink() })
                             .size(13.0),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1276,7 +1328,7 @@ impl App {
                 BtnCat::Macros => {
                     let macros = self.state.local_macros.clone();
                     if macros.is_empty() {
-                        ui.label(RichText::new("No saved macros yet.").color(MUTED).size(12.0));
+                        ui.label(RichText::new("No saved macros yet.").color(muted()).size(12.0));
                     }
                     for mac in macros {
                         if !q.is_empty() && !mac.name.to_lowercase().contains(&q) {
@@ -1290,7 +1342,7 @@ impl App {
                                     mac.mode,
                                     mac.steps.len()
                                 ))
-                                .color(TEXT)
+                                .color(ink())
                                 .size(12.5),
                             );
                             ui.with_layout(
@@ -1307,7 +1359,7 @@ impl App {
                         });
                     }
                     ui.add_space(6.0);
-                    ui.label(RichText::new("Create / Edit macro").color(MUTED).size(11.5));
+                    ui.label(RichText::new("Create / Edit macro").color(muted()).size(11.5));
                     ui.add(
                         egui::TextEdit::singleline(&mut self.macro_name)
                             .hint_text("Macro name")
@@ -1333,7 +1385,7 @@ impl App {
                     );
                     ui.label(
                         RichText::new("Tokens: down:KEY up:KEY tap:KEY mdown:left mup:left scroll:up|down delay:MS")
-                            .color(MUTED)
+                            .color(muted())
                             .size(10.5),
                     );
                     if chip(ui, "Save macro", false, ui.available_width()).clicked() {
@@ -1448,7 +1500,7 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(if split { "X" } else { "DPI" })
-                        .color(MUTED)
+                        .color(muted())
                         .size(12.0),
                 );
                 if EditableSlider::new("dpi_x", &mut x_val, range.clone())
@@ -1470,7 +1522,7 @@ impl App {
             if split {
                 let mut y_val = self.state.dpi_y[stage];
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Y").color(MUTED).size(12.0));
+                    ui.label(RichText::new("Y").color(muted()).size(12.0));
                     if EditableSlider::new("dpi_y", &mut y_val, range)
                         .step(50.0)
                         .logarithmic(true)
@@ -1488,18 +1540,18 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(format!("{x_val} / {y_val}"))
-                            .color(HOT)
+                            .color(hot())
                             .size(30.0),
                     );
-                    ui.label(RichText::new("dpi (X / Y)").color(MUTED).size(12.0));
+                    ui.label(RichText::new("dpi (X / Y)").color(muted()).size(12.0));
                 });
             } else {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("{x_val}")).color(HOT).size(38.0));
+                    ui.label(RichText::new(format!("{x_val}")).color(hot()).size(38.0));
                     ui.add_space(2.0);
-                    ui.label(RichText::new("dpi").color(MUTED).size(12.0));
+                    ui.label(RichText::new("dpi").color(muted()).size(12.0));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(RichText::new(format!("stage {stage}")).color(MUTED).size(12.0));
+                        ui.label(RichText::new(format!("stage {stage}")).color(muted()).size(12.0));
                     });
                 });
             }
@@ -1576,7 +1628,7 @@ impl App {
 
                 if d.mode.uses_color() {
                     ui.add_space(6.0);
-                    ui.label(RichText::new("Color").color(TEXT).size(13.0));
+                    ui.label(RichText::new("Color").color(ink()).size(13.0));
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         for sw in DOCK_PALETTE {
@@ -1589,7 +1641,7 @@ impl App {
                                 ui.painter().circle_stroke(
                                     rect.center(),
                                     13.0,
-                                    Stroke::new(2.0, TEXT),
+                                    Stroke::new(2.0, ink()),
                                 );
                             }
                             if resp.clicked() {
@@ -1869,7 +1921,7 @@ impl App {
             let response = ui.checkbox(&mut on, "Start with Windows");
             ui.label(
                 RichText::new("Registers this exe under HKCU\\...\\Run as mchose-rs, hidden in the tray.")
-                    .color(MUTED)
+                    .color(muted())
                     .size(11.5),
             );
             if response.changed() {
@@ -1889,7 +1941,7 @@ impl App {
             if !self.tray_enabled {
                 ui.label(
                     RichText::new("Tray is off for this run (--no-tray). Closing the window quits.")
-                        .color(MUTED)
+                        .color(muted())
                         .size(11.5),
                 );
             }
@@ -1898,24 +1950,24 @@ impl App {
 
         section(ui, "Device & firmware");
         card(ui, |ui| {
-            ui.label(RichText::new(&self.state.model).color(TEXT).size(13.5));
-            ui.label(RichText::new(&self.state.usb_id).color(MUTED).size(11.5));
+            ui.label(RichText::new(&self.state.model).color(ink()).size(13.5));
+            ui.label(RichText::new(&self.state.usb_id).color(muted()).size(11.5));
             ui.label(
                 RichText::new(format!("Mouse FW: {}", self.state.firmware))
-                    .color(MUTED)
+                    .color(muted())
                     .size(12.0),
             );
             if !self.state.receiver_fw.is_empty() {
                 ui.label(
                     RichText::new(format!("Receiver FW: {}", self.state.receiver_fw))
-                        .color(MUTED)
+                        .color(muted())
                         .size(12.0),
                 );
             }
             if let Some(d) = &self.state.dock {
                 ui.label(
                     RichText::new(format!("MagDock FW: {}", d.firmware))
-                        .color(MUTED)
+                        .color(muted())
                         .size(12.0),
                 );
             }
@@ -1927,7 +1979,7 @@ impl App {
             card(ui, |ui| {
                 for i in 0..ONBOARD_SLOTS {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(format!("Slot {i}")).color(MUTED).size(12.0));
+                        ui.label(RichText::new(format!("Slot {i}")).color(muted()).size(12.0));
                         ui.add(
                             egui::TextEdit::singleline(&mut self.rename_buf[i])
                                 .desired_width((ui.available_width() - 80.0).max(120.0)),
@@ -1958,12 +2010,12 @@ impl App {
                 });
                 let profiles = self.state.local_profiles.clone();
                 if profiles.is_empty() {
-                    ui.label(RichText::new("No local profiles saved.").color(MUTED).size(12.0));
+                    ui.label(RichText::new("No local profiles saved.").color(muted()).size(12.0));
                 }
                 let active_slot = self.state.profile_index;
                 for p in profiles {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(&p.name).color(TEXT).size(13.0));
+                        ui.label(RichText::new(&p.name).color(ink()).size(13.0));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if chip(ui, "Delete", false, 56.0).clicked() {
                                 self.send(Cmd::ProfileDeleteLocal(p.name.clone()));
@@ -2024,7 +2076,7 @@ impl App {
                     ui.horizontal(|ui| {
                         ui.label(
                             RichText::new("Reset active onboard profile?")
-                                .color(BAD)
+                                .color(bad())
                                 .size(12.5),
                         );
                         if chip(ui, "Confirm", true, 72.0).clicked() {
@@ -2054,15 +2106,15 @@ fn share(ui: &egui::Ui, n: usize) -> f32 {
 }
 
 fn section(ui: &mut egui::Ui, title: &str) {
-    let spaced: String = title.to_uppercase().chars().flat_map(|c| [c, ' ']).collect();
-    ui.label(RichText::new(spaced.trim_end()).color(MUTED).size(9.5));
+    ui.label(RichText::new(title).color(ink()).strong().size(14.0));
 }
 
 fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     Frame::new()
-        .fill(CARD)
-        .corner_radius(CornerRadius::same(14))
-        .inner_margin(Margin::symmetric(18, 16))
+        .fill(card_bg())
+        .stroke(Stroke::new(1.0, line()))
+        .corner_radius(CornerRadius::same(16))
+        .inner_margin(Margin::symmetric(16, 14))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             add(ui)
@@ -2074,20 +2126,24 @@ fn chip(ui: &mut egui::Ui, label: &str, active: bool, width: f32) -> egui::Respo
     let id = ui.next_auto_id();
     let hovered = ui.ctx().read_response(id).is_some_and(|r| r.hovered());
     let text = RichText::new(label)
-        .color(if active { Color32::WHITE } else { TEXT })
+        .color(if active { on_accent() } else { ink() })
         .size(12.5);
     ui.add_sized(
         Vec2::new(width, 30.0),
         egui::Button::new(text)
             .fill(if active {
-                ACCENT
+                accent()
             } else if hovered {
-                LINE
+                line()
             } else {
-                CHIP
+                chip_fill()
             })
-            .stroke(Stroke::NONE)
-            .corner_radius(CornerRadius::same(10)),
+            .stroke(if active {
+                Stroke::NONE
+            } else {
+                Stroke::new(1.0, line())
+            })
+            .corner_radius(CornerRadius::same(16)),
     )
 }
 
@@ -2099,9 +2155,9 @@ fn dot(ui: &mut egui::Ui, value: &mut bool) -> bool {
     let painter = ui.painter();
     let centre = rect.center();
     if *value {
-        painter.circle_filled(centre, 7.0, ACCENT);
+        painter.circle_filled(centre, 7.0, accent());
     } else {
-        painter.circle_stroke(centre, 7.0, Stroke::new(1.5, LINE));
+        painter.circle_stroke(centre, 7.0, Stroke::new(1.5, line()));
     }
     response.clicked()
 }
@@ -2128,7 +2184,7 @@ fn row<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui) -> R) 
     let mut out = None;
     ui.horizontal(|ui| {
         ui.set_min_height(30.0);
-        ui.label(RichText::new(label).color(TEXT).size(13.0));
+        ui.label(RichText::new(label).color(ink()).size(13.0));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             out = Some(add(ui));
         });
@@ -2155,8 +2211,8 @@ fn main() -> eframe::Result {
     };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([560.0, 820.0])
-            .with_min_inner_size([460.0, 500.0])
+            .with_inner_size([1040.0, 720.0])
+            .with_min_inner_size([860.0, 560.0])
             .with_title("mchose")
             .with_icon(icon),
         ..Default::default()
@@ -2165,24 +2221,9 @@ fn main() -> eframe::Result {
         "mchose",
         options,
         Box::new(move |cc| {
-            let mut visuals = egui::Visuals::dark();
-            visuals.panel_fill = BG;
-            visuals.window_fill = BG;
-            visuals.extreme_bg_color = CHIP;
-            visuals.override_text_color = Some(TEXT);
-            visuals.selection.bg_fill = ACCENT;
-            visuals.widgets.inactive.bg_fill = CHIP;
-            visuals.widgets.hovered.bg_fill = LINE;
-            visuals.widgets.inactive.weak_bg_fill = CHIP;
-            visuals.widgets.hovered.weak_bg_fill = LINE;
-            visuals.widgets.active.weak_bg_fill = ACCENT;
-            visuals.widgets.noninteractive.bg_stroke = Stroke::NONE;
-            visuals.handle_shape = egui::style::HandleShape::Circle;
-            visuals.widgets.inactive.fg_stroke = Stroke::new(2.0, HOT);
-            visuals.widgets.hovered.fg_stroke = Stroke::new(2.5, HOT);
-            visuals.widgets.active.fg_stroke = Stroke::new(2.5, HOT);
-            visuals.widgets.active.bg_fill = ACCENT;
-            cc.egui_ctx.set_visuals(visuals);
+            load_appearance();
+            install_font(&cc.egui_ctx);
+            theme::apply(&cc.egui_ctx);
             cc.egui_ctx.all_styles_mut(|s| {
                 s.spacing.slider_width = 190.0;
                 s.spacing.interact_size.y = 26.0;
@@ -2305,6 +2346,63 @@ const RUN_VALUE: &str = "mchose-rs";
 fn autostart_command() -> Result<String, String> {
     let exe = std::env::current_exe().map_err(|e| format!("current exe: {e}"))?;
     Ok(format!("\"{}\" --start-hidden", exe.display()))
+}
+
+fn install_font(ctx: &egui::Context) {
+    let bytes = std::fs::read(r"C:\Windows\Fonts\segoeui.ttf")
+        .or_else(|_| std::fs::read(r"C:\Windows\Fonts\arial.ttf"))
+        .unwrap_or_default();
+    if bytes.is_empty() {
+        return;
+    }
+    let mut fonts = egui::FontDefinitions::default();
+    fonts.font_data.insert(
+        "ui".to_owned(),
+        std::sync::Arc::new(egui::FontData::from_owned(bytes)),
+    );
+    for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+        fonts
+            .families
+            .entry(family)
+            .or_default()
+            .insert(0, "ui".to_owned());
+    }
+    ctx.set_fonts(fonts);
+}
+
+fn appearance_path() -> std::path::PathBuf {
+    mchose::app_dir().join("ui.conf")
+}
+
+fn load_appearance() {
+    let text = std::fs::read_to_string(appearance_path()).unwrap_or_default();
+    let mut light = true;
+    let mut shape = 0u8;
+    for line in text.lines() {
+        if let Some(v) = line.strip_prefix("light=") {
+            light = v != "0";
+        }
+        if let Some(v) = line.strip_prefix("shape=") {
+            shape = v.parse().unwrap_or(0);
+        }
+    }
+    theme::set_light(light);
+    theme::set_shape(shape);
+}
+
+fn save_appearance() {
+    let path = appearance_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(
+        path,
+        format!(
+            "light={}\nshape={}\n",
+            u8::from(theme::is_light()),
+            theme::shape()
+        ),
+    );
 }
 
 fn autostart_enabled() -> bool {

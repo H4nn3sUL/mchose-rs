@@ -1,46 +1,44 @@
 <div align="center">
 
-<img src="docs/icon.png" width="120" alt="mchose-rs icon">
+<img src="docs/icon.png" width="96" alt="mchose-rs icon">
 
 # mchose-rs
 
-**A native Windows replacement for M HUB.** DPI, polling rate, buttons, lighting and the MagDock, from a CLI or a small window. No Electron, no telemetry, no Zadig, no extra driver.
+A native Windows app for MCHOSE mice. DPI, polling rate, buttons, lighting and MagDock, without the Electron driver.
 
-*Unofficial. Not made by, affiliated with, or endorsed by MCHOSE.*
+Unofficial. Not made by, affiliated with, or endorsed by MCHOSE.
 
-This release is **Windows only**. The Linux hidraw backend was removed on purpose so the Windows port could not paper over it. Linux and macOS builds are not published and will not compile.
+[Download 1.1.0](https://github.com/H4nn3sUL/mchose-rs/releases/tag/v1.1.0)
 
 </div>
 
-## Kurz auf Deutsch
+## What you get
 
-`mchose-rs` ersetzt den schweren M-HUB-Treiber unter Windows. ZIP von den [GitHub Releases](https://github.com/H4nn3sUL/mchose-rs/releases) laden, `mchose-gui.exe` starten. Kein Zadig, keine DLL, kein Hintergrunddienst. Einstellungen, Backups und Presets liegen unter `%APPDATA%\mchose-rs`. Das Schließen des Fensters legt die App in den Tray; im Tab **Other** schaltet „Start with Windows“ den HKCU-Run-Key. `mchose devices --debug` listet jedes HID-Interface mit VID, PID, Usage Page und erkanntem Protokoll.
+`mchose-gui.exe` is one window. Closing it leaves the app in the tray. `mchose.exe` is the same settings from a terminal, and it exits when the command finishes. There is no service, no telemetry, and no Zadig driver.
 
-## Supported mice
+Settings, the one-time config backup, presets and the frame log live in `%APPDATA%\mchose-rs`.
 
-Matched on vendor ID `0x3837` / `0x5253` and the HID collection, not on a hard-coded model list.
+This build is Windows only.
 
-**L7 family** (feature reports `0x11` / `0x12`, payload inverted `^ 0xFF`, usage page `0xFF01`): **L7**, **L7 Pro**, **L7 Ultra**, **L7 Pro+**, **L7 Ultra+**, **M7**, **M7 Pro**, **M7 Ultra**, **A7**, **A7 Pro**, **A7 Ultra**, **A7 V2**, **K7 Ultra**, **AX5**, **A5**, and **MagDock** (`3837:1012`, usage page `0xFF00`).
+## Interface
 
-Verified on an **L7 Pro** (`5253:1020`) and a **K7 Ultra** (dongle `5253:1020`, wired `3837:4150`) with MagDock. The **L7 Ultra+** uses model id `0x4016` and the same L7 frames, including the 8 kHz dongle and the cable.
+1.0 was a narrow dark window. 1.1 is a wider layout: the mouse stays on the left, settings on the right. Light is the default. Dark is one click. The silhouette is drawn, not a bitmap, and can be L7, Compact, or Ergo. The choice is saved in `ui.conf`.
 
-**G3 family** (64-byte interrupt frames, `55 <cmd>` / `AA <cmd>`): **G3 V2**, **G3 V2 Pro**, **G3 A**, **A7e**. Wired pid `0x418c` is preferred. If the cable and the dongle are both present, writes to the dongle are refused: the dongle keeps a private cache and those writes never reach the mouse.
+<img src="docs/window.png" width="420" alt="The previous mchose window">
 
-**V3 family** (64-byte interrupt frames, report id `0x4D`, XOR checksum): **A7 V3**, **A7 V3 Pro**, **A7 V3 Pro+**, **A7 V3 Ultra+**, **K7 V2 Pro+**, **K7 V2 Ultra+**, **A5 V3 Pro**, **A5 V3 Ultra+**, **K5 Pro**, **K5 Ultra**, **R7 Ultra**, **V7**, **G3 V3**, and dongles `3837:1014`, `3837:1016`, `3837:1018`. Recovered from M HUB and unit-tested; not yet confirmed on a physical V3 mouse.
-
-A new model that does not appear in `mchose devices` should be checked with `mchose devices --debug` and an issue.
+1.1 keeps that same window and puts the mouse, the theme, and the silhouette choice on the left. Light is the default.
 
 ## Install
 
-Download `mchose-rs-windows-x64.zip` from the [releases page](https://github.com/H4nn3sUL/mchose-rs/releases). It contains `mchose.exe` and `mchose-gui.exe`. No installer and no driver package: hidapi uses the Windows inbox HID driver.
+Download `mchose-rs-windows-x64.zip` from [Releases](https://github.com/H4nn3sUL/mchose-rs/releases). It contains `mchose.exe` and `mchose-gui.exe`.
 
-From source, on Windows with Rust:
+From source:
 
 ```sh
 cargo build --release --features gui
 ```
 
-The release GUI has no console window. Both executables carry the icon from `docs/icon.png`.
+The release GUI has no console window. Both executables carry the icon.
 
 ## Use
 
@@ -55,25 +53,23 @@ mchose-gui
 mchose-gui --no-tray
 ```
 
-`mchose-gui` starts in the tray when launched with `--start-hidden` (that is what “Start with Windows” registers). Closing the window hides it. The tray menu has Show, the three onboard profile slots, battery, and Quit. `--no-tray` makes close quit instead.
+`--start-hidden` is what "Start with Windows" registers. The tray menu has Show, the three onboard slots, battery, and Quit.
 
-The first write saves the original config once to `%APPDATA%\mchose-rs\config.original.bin`. Presets, local profiles, macros and the frame log live in that same folder. `mchose restore` puts the backup back. Nothing here writes firmware.
+The first write saves the original config once to `%APPDATA%\mchose-rs\config.original.bin`. `mchose restore` puts it back. Nothing here writes firmware. A command that prints a result changed the mouse. A command that could not is an error.
 
-Every write is read back. A command that prints a result changed the mouse. A command that could not is an error.
+## Mice
 
-`PROTOCOL.md` documents all three frame formats.
+Matched on vendor ID `0x3837` / `0x5253` and the HID collection.
 
-## FAQ
+**L7 family.** Feature reports `0x11` and `0x12`, payload inverted `^ 0xFF`, usage page `0xFF01`. L7, L7 Pro, L7 Ultra, L7 Pro+, L7 Ultra+, M7, M7 Pro, M7 Ultra, A7, A7 Pro, A7 Ultra, A7 V2, K7 Ultra, AX5, A5, and MagDock (`3837:1012`, usage page `0xFF00`).
 
-**Does this need Zadig or a custom driver?** No. Opening the vendor collection through hidapi's `windows-native` backend is enough. Replacing the inbox driver would break the mouse as a mouse.
+**G3 family.** 64-byte interrupt frames, `55 <cmd>` / `AA <cmd>`. G3 V2, G3 V2 Pro, G3 A, A7e. If the cable and the dongle are both present, writes to the dongle are refused.
 
-**Does anything stay running?** Only if you leave `mchose-gui` open or in the tray. The CLI exits when the command finishes. There is no service and no telemetry.
+**V3 family.** 64-byte interrupt frames, report id `0x4D`, XOR checksum. A7 V3 and the other V3 models in `PROTOCOL.md`, plus dongles `3837:1014`, `3837:1016`, `3837:1018`. Recovered from the vendor bundle and unit-tested, not yet confirmed on a physical V3 mouse.
 
-**Can it brick the mouse?** No firmware is written. The first write keeps the original config block.
+A model that does not appear in `mchose devices` should be checked with `mchose devices --debug`.
 
-## How we fix
-
-**Root-cause fix, never a band-aid or a hack.** Before proposing a fix, and again before calling it done: name the cause in one sentence, check that the fix holds for every user, machine and vendor (no special-casing, nothing hardcoded for one case), and add the test that fails without it. A stopgap is allowed only when production is down: say it is one, and replace it in the same piece of work.
+`PROTOCOL.md` has the frame formats.
 
 ## Licence
 

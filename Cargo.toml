@@ -1,6 +1,6 @@
 [package]
 name = "mchose"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2021"
 description = "Configure MCHOSE mice on Windows"
 build = "build.rs"
@@ -17,7 +17,7 @@ winreg = { version = "0.55", optional = true }
 version = "0.36"
 optional = true
 default-features = false
-features = ["default_fonts", "glow"]
+features = ["glow"]
 
 [features]
 gui = ["dep:eframe", "dep:tray-icon", "dep:winreg"]
