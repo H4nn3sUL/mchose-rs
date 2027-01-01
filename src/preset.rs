@@ -180,12 +180,7 @@ pub fn current(dev: &HidRaw) -> io::Result<Preset> {
 // ------------------------------------------------------------- saved presets
 
 pub fn path() -> PathBuf {
-    let base = std::env::var("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| {
-            PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".config")
-        });
-    base.join("mchose/presets.conf")
+    crate::paths::app_dir().join("presets.conf")
 }
 
 fn load_saved() -> BTreeMap<String, Preset> {

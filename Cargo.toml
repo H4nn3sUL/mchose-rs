@@ -1,22 +1,30 @@
 [package]
 name = "mchose"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2021"
-description = "Configure MCHOSE mice on Linux"
+description = "Configure MCHOSE mice on Windows"
+build = "build.rs"
 
 [dependencies]
-libc = "0.2"
+dirs = "5"
+hidapi = { version = "2", default-features = false, features = ["windows-native"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tray-icon = { version = "0.21", optional = true }
+winreg = { version = "0.55", optional = true }
 
 [dependencies.eframe]
 version = "0.36"
 optional = true
 default-features = false
-features = ["default_fonts", "glow", "wayland", "x11"]
+features = ["default_fonts", "glow"]
 
 [features]
-gui = ["dep:eframe"]
+gui = ["dep:eframe", "dep:tray-icon", "dep:winreg"]
+
+[build-dependencies]
+image = { version = "0.25", default-features = false, features = ["png", "ico"] }
+winresource = "0.1"
 
 [[bin]]
 name = "mchose"

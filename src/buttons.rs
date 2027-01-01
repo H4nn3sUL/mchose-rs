@@ -1076,12 +1076,7 @@ pub fn upload_macro(dev: &HidRaw, slot: ButtonSlot, m: &Macro) -> io::Result<()>
 // ------------------------------------------------------- local macro library
 
 pub fn macros_dir() -> PathBuf {
-    let base = std::env::var("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| {
-            PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".config")
-        });
-    base.join("mchose/macros")
+    crate::paths::app_dir().join("macros")
 }
 
 fn sanitize_filename(name: &str) -> String {

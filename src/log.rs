@@ -13,12 +13,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const MAX_BYTES: u64 = 2 * 1024 * 1024;
 
 pub fn path() -> PathBuf {
-    let base = std::env::var("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| {
-            PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".local/state")
-        });
-    base.join("mchose/mchose.log")
+    crate::paths::app_dir().join("mchose.log")
 }
 
 /// UTC, so the lines sort and nothing depends on a timezone database.

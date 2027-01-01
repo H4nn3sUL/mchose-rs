@@ -1,7 +1,6 @@
-//! mchose: configure MCHOSE mice on Linux.
+//! mchose: configure MCHOSE mice on Windows.
 //!
-//! There is no vendor Linux app and libratbag does not know these mice. The
-//! protocol was recovered from the M HUB web driver; PROTOCOL.md documents it.
+//! The protocol was recovered from the M HUB web driver; PROTOCOL.md documents it.
 
 use mchose::buttons::{self, ButtonBinding, ButtonSlot, Macro, MacroMode, MacroStep};
 use mchose::device::{self, Family, Mouse};
@@ -17,11 +16,11 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 const USAGE: &str = "\
-mchose - configure MCHOSE mice on Linux
+mchose - configure MCHOSE mice on Windows
 
   mchose info                    device, firmware, battery, link, dock
   mchose show [--raw]            DPI stages, rate, sensor, buttons, sleep
-  mchose devices                 hidraw nodes (mice and MagDock)
+  mchose devices [--debug]       HID interfaces (mice and MagDock)
 
   mchose dpi <value>             set the active DPI stage (up to model max)
   mchose dpi <x> --y <y>         set independent X and Y DPI
@@ -78,7 +77,8 @@ mchose - configure MCHOSE mice on Linux
   mchose log [lines]             the last frames sent and received
   mchose raw <11|12> <hex...>    send one frame, print the reply
 
-Options: --device /dev/hidrawN   skip autodetection
+Options: --device <hid path>    skip autodetection
+         --debug                 with devices: every vendor interface
          --dock / --mouse        pick lighting target when both exist
 ";
 
@@ -112,6 +112,7 @@ fn run(args: &[String]) -> R {
     let brightness_opt = take_option(&mut args, "--brightness");
     let interval_opt = take_option(&mut args, "--interval");
     let off_when_offline = take_flag(&mut args, "--off-when-offline");
+    let debug_flag = take_flag(&mut args, "--debug");
     let watch_secs = take_watch_opt(&mut args, interval_opt.as_deref())?;
 
     let command = args.first().map(String::as_str).unwrap_or("info");
@@ -120,7 +121,7 @@ fn run(args: &[String]) -> R {
         return Ok(());
     }
     if command == "devices" {
-        return devices();
+        return devices(debug_flag);
     }
     if command == "log" {
         let text = fs::read_to_string(mchose::log::path()).unwrap_or_default();
@@ -333,7 +334,10 @@ fn run(args: &[String]) -> R {
 
 // ------------------------------------------------------------------ device
 
-fn devices() -> R {
+fn devices(debug: bool) -> R {
+    if debug {
+        return devices_debug();
+    }
     let found = mchose::device::candidates().map_err(io)?;
     let docks = mchose::device::dock_candidates().unwrap_or_default();
     if found.is_empty() && docks.is_empty() {
@@ -360,6 +364,64 @@ fn devices() -> R {
         );
     }
     Ok(())
+}
+
+/// Every vendor collection, including boot mouse/keyboard and the L7 sibling
+/// page. Used when a new model does not show up in the filtered list.
+fn devices_debug() -> R {
+    let nodes = mchose::hidraw::all_interfaces().map_err(io)?;
+    if nodes.is_empty() {
+        println!("no MCHOSE HID interface found");
+        return Ok(());
+    }
+    println!(
+        "{:<6} {:<6} {:<6} {:<6} {:<4} {:<8} {}",
+        "VID", "PID", "PAGE", "USAGE", "IF", "PROTOCOL", "NAME"
+    );
+    for n in nodes {
+        println!(
+            "{:04X}   {:04X}   {:04X}   {:04X}   {:<4} {:<8} {}",
+            n.vid,
+            n.pid,
+            n.usage_page,
+            n.usage,
+            n.interface,
+            protocol_tag(&n),
+            n.name
+        );
+    }
+    Ok(())
+}
+
+/// Classify one collection without guessing a family from an empty descriptor.
+fn protocol_tag(n: &mchose::hidraw::Node) -> &'static str {
+    if n.usage_page == 0xFF00
+        || (n.vid == 0x3837 && n.pid == 0x1012 && mchose::hidraw::has_usage_page(&n.descriptor, 0xFF00))
+    {
+        return "[Dock]";
+    }
+    if n.usage_page == 0xFF0B {
+        return "[L7]";
+    }
+    if n.usage_page == 0x0001 {
+        return "[HID]";
+    }
+    if mchose::hidraw::has_feature_report(&n.descriptor) {
+        return "[L7]";
+    }
+    if mchose::hidraw::has_report_id(&n.descriptor, 0x4D) {
+        return "[V3]";
+    }
+    if n.descriptor.is_empty() && v3::is_v3_device(n.vid, n.pid, &n.descriptor) {
+        return "[V3]";
+    }
+    if !n.descriptor.is_empty()
+        && mchose::hidraw::has_config_collection(&n.descriptor)
+        && !mchose::hidraw::has_feature_report(&n.descriptor)
+    {
+        return "[G3]";
+    }
+    "[?]"
 }
 
 fn open_device(explicit: Option<&str>) -> Result<Mouse, String> {
@@ -1161,12 +1223,7 @@ fn run_profile(dev: &HidRaw, spec: L7ModelSpec, args: &[String], slot_opt: Optio
 // ------------------------------------------------------------------ backup
 
 fn state_dir() -> PathBuf {
-    let base = std::env::var("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| {
-            PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".local/state")
-        });
-    base.join("mchose")
+    mchose::app_dir()
 }
 
 fn backup(dev: &HidRaw, to: Option<PathBuf>) -> R {

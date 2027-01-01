@@ -1,182 +1,53 @@
-//! Feature-report access to a hidraw node, straight on the ioctls.
-//! No hidapi, so the binary has no C dependency beyond libc.
+//! HID node identity and report-descriptor parsers.
+//!
+//! Opening the device and moving bytes is `hid_backend` (hidapi, Windows
+//! native). The parsers stay here because L7, G3 and V3 are told apart by the
+//! descriptor, not by which backend read it.
 
-use std::ffi::c_int;
-use std::fs::{self, File};
-use std::io;
-use std::os::unix::fs::OpenOptionsExt;
-use std::os::unix::io::AsRawFd;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-const IOC_WRITE: u32 = 1;
-const IOC_READ: u32 = 2;
+pub use crate::hid_backend::HidRaw;
 
-const fn ioc(dir: u32, ty: u32, nr: u32, size: u32) -> u64 {
-    ((dir << 30) | (size << 16) | (ty << 8) | nr) as u64
-}
-fn hidioc_sfeature(len: u32) -> u64 {
-    ioc(IOC_WRITE | IOC_READ, b'H' as u32, 0x06, len)
-}
-fn hidioc_gfeature(len: u32) -> u64 {
-    ioc(IOC_WRITE | IOC_READ, b'H' as u32, 0x07, len)
-}
-
-pub struct HidRaw {
-    file: File,
-    #[allow(dead_code)]
-    pub path: PathBuf,
-}
-
-impl HidRaw {
-    pub fn open(path: &Path) -> io::Result<Self> {
-        // Nonblocking so input reports can be polled with a timeout (the G3
-        // family talks over interrupt OUT/IN, not feature reports).
-        let file = File::options()
-            .read(true)
-            .write(true)
-            .custom_flags(libc::O_NONBLOCK)
-            .open(path)?;
-        Ok(Self { file, path: path.to_path_buf() })
-    }
-
-    /// Interrupt OUT: one frame, `payload[0]` must already hold the report ID
-    /// (0 when the interface declares no report IDs).
-    pub fn write_report(&self, payload: &[u8]) -> io::Result<()> {
-        use std::io::Write;
-        let n = (&self.file).write(payload)?;
-        if n != payload.len() {
-            return Err(io::Error::new(
-                io::ErrorKind::WriteZero,
-                format!("short write: {n} of {} bytes", payload.len()),
-            ));
-        }
-        Ok(())
-    }
-
-    /// Interrupt IN: wait up to `timeout` for one input report.
-    pub fn read_report(&self, timeout: std::time::Duration) -> io::Result<Vec<u8>> {
-        let deadline = std::time::Instant::now() + timeout;
-        loop {
-            let remain = deadline.saturating_duration_since(std::time::Instant::now());
-            let mut pfd = libc::pollfd {
-                fd: self.file.as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            };
-            let ms = remain.as_millis().min(i32::MAX as u128) as i32;
-            let rc = unsafe { libc::poll(&mut pfd, 1, ms) };
-            if rc < 0 {
-                let err = io::Error::last_os_error();
-                if err.kind() == io::ErrorKind::Interrupted {
-                    continue;
-                }
-                return Err(err);
-            }
-            if rc == 0 {
-                return Err(io::Error::new(io::ErrorKind::TimedOut, "no input report"));
-            }
-            let mut buf = vec![0u8; 256];
-            let n = unsafe {
-                libc::read(
-                    self.file.as_raw_fd(),
-                    buf.as_mut_ptr() as *mut libc::c_void,
-                    buf.len(),
-                )
-            };
-            if n < 0 {
-                let err = io::Error::last_os_error();
-                if err.kind() == io::ErrorKind::Interrupted {
-                    continue;
-                }
-                if err.kind() == io::ErrorKind::WouldBlock {
-                    if std::time::Instant::now() >= deadline {
-                        return Err(io::Error::new(io::ErrorKind::TimedOut, "no input report"));
-                    }
-                    continue;
-                }
-                return Err(err);
-            }
-            buf.truncate(n as usize);
-            return Ok(buf);
-        }
-    }
-
-    /// SET_REPORT(Feature). `buf[0]` must already hold the report ID.
-    pub fn set_feature(&self, buf: &[u8]) -> io::Result<()> {
-        let rc = unsafe {
-            libc::ioctl(
-                self.file.as_raw_fd(),
-                hidioc_sfeature(buf.len() as u32),
-                buf.as_ptr(),
-            )
-        };
-        if rc < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(())
-    }
-
-    /// GET_REPORT(Feature). `buf[0]` carries the requested report ID in, the
-    /// whole report out.
-    pub fn get_feature(&self, buf: &mut [u8]) -> io::Result<usize> {
-        let rc: c_int = unsafe {
-            libc::ioctl(
-                self.file.as_raw_fd(),
-                hidioc_gfeature(buf.len() as u32),
-                buf.as_mut_ptr(),
-            )
-        };
-        if rc < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(rc as usize)
-    }
-}
-
-/// One candidate hidraw node, with what sysfs says about it.
+/// One HID collection we might open.
 pub struct Node {
+    /// Opaque hidapi device path. Not a filesystem path.
     pub dev: PathBuf,
     pub vid: u16,
     pub pid: u16,
     pub name: String,
     pub descriptor: Vec<u8>,
+    /// Usage page of the collection hidapi opened. 0 when unknown.
+    pub usage_page: u16,
+    /// Usage ID of that collection. 0 when unknown.
+    pub usage: u16,
+    /// USB interface number, or -1 when the platform does not report one.
+    pub interface: i32,
 }
 
-/// Every hidraw node on the machine, cheapest fields first.
-pub fn nodes() -> io::Result<Vec<Node>> {
-    let mut out = Vec::new();
-    let Ok(entries) = fs::read_dir("/sys/class/hidraw") else {
-        return Ok(out);
-    };
-    let mut entries: Vec<_> = entries.filter_map(Result::ok).collect();
-    entries.sort_by_key(|e| e.file_name());
-    for entry in entries {
-        let sys = entry.path();
-        let uevent = fs::read_to_string(sys.join("device/uevent")).unwrap_or_default();
-        let mut vid = 0u16;
-        let mut pid = 0u16;
-        let mut name = String::new();
-        for line in uevent.lines() {
-            if let Some(id) = line.strip_prefix("HID_ID=") {
-                // bus:vendor:product, all hex, vendor and product zero-padded to 8
-                let mut parts = id.split(':');
-                parts.next();
-                vid = parts.next().and_then(|v| u32::from_str_radix(v, 16).ok()).unwrap_or(0) as u16;
-                pid = parts.next().and_then(|v| u32::from_str_radix(v, 16).ok()).unwrap_or(0) as u16;
-            } else if let Some(n) = line.strip_prefix("HID_NAME=") {
-                name = n.trim().to_string();
-            }
+impl Default for Node {
+    fn default() -> Self {
+        Self {
+            dev: PathBuf::new(),
+            vid: 0,
+            pid: 0,
+            name: String::new(),
+            descriptor: Vec::new(),
+            usage_page: 0,
+            usage: 0,
+            interface: -1,
         }
-        let descriptor = fs::read(sys.join("device/report_descriptor")).unwrap_or_default();
-        out.push(Node {
-            dev: PathBuf::from("/dev").join(entry.file_name()),
-            vid,
-            pid,
-            name,
-            descriptor,
-        });
     }
-    Ok(out)
+}
+
+/// Config collections for the known vendor IDs. Boot mouse/keyboard collections
+/// and the L7 sibling page 0xFF0B are not included.
+pub fn nodes() -> std::io::Result<Vec<Node>> {
+    crate::hid_backend::enumerate()
+}
+
+/// Every vendor interface, for `mchose devices --debug`.
+pub fn all_interfaces() -> std::io::Result<Vec<Node>> {
+    crate::hid_backend::enumerate_all()
 }
 
 /// True when the descriptor declares the given 16-bit vendor usage page:
@@ -270,6 +141,7 @@ mod tests {
         assert!(has_report_id(L7_PRO_DESC, 0x11));
         assert!(has_report_id(L7_PRO_DESC, 0x12));
         assert!(!has_report_id(L7_PRO_DESC, 0x4D));
+        assert!(has_usage_page(L7_PRO_DESC, 0xFF0B));
     }
 
     #[test]

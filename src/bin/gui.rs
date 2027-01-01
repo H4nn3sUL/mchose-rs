@@ -2,6 +2,11 @@
 //!
 //! Preserves the project's original palette and widget style while exposing
 //! all non-cloud M HUB tabs: Buttons, DPI, Lighting, Performance, and Other.
+//! Closing the window hides it in the tray unless `--no-tray` was passed.
+
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+include!(concat!(env!("OUT_DIR"), "/tray_icon.rs"));
 
 use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke, Vec2};
 use mchose::buttons::{
@@ -816,20 +821,33 @@ struct App {
     profile_file_path: String,
     backup_path: String,
     confirm_factory_reset: bool,
+    tray: Option<tray_icon::TrayIcon>,
+    tray_rx: Receiver<TrayAction>,
+    tray_enabled: bool,
+    quit: bool,
+    hide_on_first_frame: bool,
+    autostart: bool,
 }
 
 impl App {
-    fn new(ctx: &egui::Context) -> Self {
+    fn new(ctx: &egui::Context, launch: Launch) -> Self {
         let (cmd_tx, cmd_rx) = channel();
         let (msg_tx, msg_rx) = channel();
         let c = ctx.clone();
         thread::spawn(move || worker(cmd_rx, msg_tx, c));
         let _ = cmd_tx.send(Cmd::Refresh);
+        let (tray, tray_rx, tray_error) = if launch.tray {
+            match install_tray(ctx.clone()) {
+                Ok((icon, rx)) => (Some(icon), rx, None),
+                Err(e) => (None, channel().1, Some(e)),
+            }
+        } else {
+            (None, channel().1, None)
+        };
         Self {
             tx: cmd_tx,
             rx: msg_rx,
             state: Snapshot::default(),
-            error: None,
             status: None,
             busy: true,
             pending: None,
@@ -849,6 +867,13 @@ impl App {
             profile_file_path: String::new(),
             backup_path: String::new(),
             confirm_factory_reset: false,
+            tray,
+            tray_rx,
+            tray_enabled: launch.tray,
+            quit: false,
+            hide_on_first_frame: launch.start_hidden && launch.tray,
+            autostart: autostart_enabled(),
+            error: tray_error,
         }
     }
 
@@ -877,6 +902,7 @@ impl App {
                     }
                     self.state = *s;
                     self.error = None;
+                    self.sync_tray_menu();
                     if st.is_some() {
                         self.status = st;
                     }
@@ -894,11 +920,42 @@ impl App {
             }
         }
     }
+
+    fn sync_tray_menu(&self) {
+        if let Some(icon) = &self.tray {
+            icon.set_menu(Some(Box::new(tray_menu(&self.state))));
+        }
+    }
+
+    fn poll_tray(&mut self, ctx: &egui::Context) {
+        while let Ok(action) = self.tray_rx.try_recv() {
+            match action {
+                TrayAction::Show => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+                TrayAction::Quit => {
+                    self.quit = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                TrayAction::Profile(slot) => self.send(Cmd::ProfileSwitch(slot)),
+            }
+        }
+    }
 }
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.drain();
+        self.poll_tray(ui.ctx());
+        if self.hide_on_first_frame {
+            self.hide_on_first_frame = false;
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
+        if self.tray.is_some() && !self.quit && ui.ctx().input(|i| i.viewport().close_requested()) {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
         Frame::new()
             .fill(BG)
             .inner_margin(Margin::symmetric(24, 20))
@@ -1806,6 +1863,39 @@ impl App {
     // ----------------------------------------------------------- Tab: Other
 
     fn other_tab(&mut self, ui: &mut egui::Ui) {
+        section(ui, "Windows");
+        card(ui, |ui| {
+            let mut on = self.autostart;
+            let response = ui.checkbox(&mut on, "Start with Windows");
+            ui.label(
+                RichText::new("Registers this exe under HKCU\\...\\Run as mchose-rs, hidden in the tray.")
+                    .color(MUTED)
+                    .size(11.5),
+            );
+            if response.changed() {
+                match set_autostart(on) {
+                    Ok(()) => {
+                        self.autostart = on;
+                        self.error = None;
+                        self.status = Some(if on {
+                            "Will start with Windows".into()
+                        } else {
+                            "Removed from Windows startup".into()
+                        });
+                    }
+                    Err(e) => self.error = Some(e),
+                }
+            }
+            if !self.tray_enabled {
+                ui.label(
+                    RichText::new("Tray is off for this run (--no-tray). Closing the window quits.")
+                        .color(MUTED)
+                        .size(11.5),
+                );
+            }
+        });
+        ui.add_space(10.0);
+
         section(ui, "Device & firmware");
         card(ui, |ui| {
             ui.label(RichText::new(&self.state.model).color(TEXT).size(13.5));
@@ -2049,17 +2139,32 @@ fn row<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui) -> R) 
 // -------------------------------------------------------------------- main
 
 fn main() -> eframe::Result {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        println!("mchose-gui [--no-tray] [--start-hidden]");
+        return Ok(());
+    }
+    let launch = Launch {
+        tray: !args.iter().any(|a| a == "--no-tray"),
+        start_hidden: args.iter().any(|a| a == "--start-hidden"),
+    };
+    let icon = egui::IconData {
+        rgba: TRAY_ICON_RGBA.to_vec(),
+        width: TRAY_ICON_W,
+        height: TRAY_ICON_H,
+    };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([560.0, 820.0])
             .with_min_inner_size([460.0, 500.0])
-            .with_title("Mouse"),
+            .with_title("mchose")
+            .with_icon(icon),
         ..Default::default()
     };
     eframe::run_native(
         "mchose",
         options,
-        Box::new(|cc| {
+        Box::new(move |cc| {
             let mut visuals = egui::Visuals::dark();
             visuals.panel_fill = BG;
             visuals.window_fill = BG;
@@ -2084,7 +2189,145 @@ fn main() -> eframe::Result {
                 s.spacing.scroll.bar_width = 4.0;
                 s.spacing.scroll.floating = true;
             });
-            Ok(Box::new(App::new(&cc.egui_ctx)))
+            Ok(Box::new(App::new(&cc.egui_ctx, launch)))
         }),
     )
+}
+
+struct Launch {
+    tray: bool,
+    start_hidden: bool,
+}
+
+enum TrayAction {
+    Show,
+    Quit,
+    Profile(u8),
+}
+
+fn install_tray(ctx: egui::Context) -> Result<(tray_icon::TrayIcon, Receiver<TrayAction>), String> {
+    let (tx, rx) = channel();
+    let ctx_menu = ctx.clone();
+    let tx_menu = tx.clone();
+    tray_icon::menu::MenuEvent::set_event_handler(Some(move |event: tray_icon::menu::MenuEvent| {
+        let id = event.id.as_ref();
+        let action = if id == "show" {
+            Some(TrayAction::Show)
+        } else if id == "quit" {
+            Some(TrayAction::Quit)
+        } else if let Some(slot) = id.strip_prefix("profile-") {
+            slot.parse().ok().map(TrayAction::Profile)
+        } else {
+            None
+        };
+        if let Some(action) = action {
+            let _ = tx_menu.send(action);
+            ctx_menu.request_repaint();
+        }
+    }));
+    let ctx_click = ctx;
+    let tx_click = tx;
+    tray_icon::TrayIconEvent::set_event_handler(Some(move |event| {
+        let show = match event {
+            tray_icon::TrayIconEvent::Click {
+                button,
+                button_state,
+                ..
+            } => {
+                button == tray_icon::MouseButton::Left
+                    && button_state == tray_icon::MouseButtonState::Up
+            }
+            tray_icon::TrayIconEvent::DoubleClick { button, .. } => {
+                button == tray_icon::MouseButton::Left
+            }
+            _ => false,
+        };
+        if show {
+            let _ = tx_click.send(TrayAction::Show);
+            ctx_click.request_repaint();
+        }
+    }));
+
+    let icon = tray_icon::Icon::from_rgba(TRAY_ICON_RGBA.to_vec(), TRAY_ICON_W, TRAY_ICON_H)
+        .map_err(|e| format!("tray icon: {e}"))?;
+    let tray = tray_icon::TrayIconBuilder::new()
+        .with_tooltip("mchose-rs")
+        .with_icon(icon)
+        .with_menu(Box::new(tray_menu(&Snapshot::default())))
+        .build()
+        .map_err(|e| format!("tray icon: {e}"))?;
+    Ok((tray, rx))
+}
+
+fn tray_menu(state: &Snapshot) -> tray_icon::menu::Menu {
+    use tray_icon::menu::{Menu, MenuItem, PredefinedMenuItem};
+    let menu = Menu::new();
+    let _ = menu.append(&MenuItem::with_id("show", "Show", true, None));
+    let _ = menu.append(&PredefinedMenuItem::separator());
+    let profiles_ok = state.present && state.family != Family::G3;
+    for i in 0..ONBOARD_SLOTS {
+        let name = if state.profile_names[i].is_empty() {
+            format!("Profile {}", i + 1)
+        } else {
+            state.profile_names[i].clone()
+        };
+        let mark = if state.present && state.profile_index == i as u8 {
+            "● "
+        } else {
+            ""
+        };
+        let _ = menu.append(&MenuItem::with_id(
+            format!("profile-{i}"),
+            format!("{mark}{name}"),
+            profiles_ok,
+            None,
+        ));
+    }
+    let _ = menu.append(&PredefinedMenuItem::separator());
+    let battery = if state.present {
+        format!(
+            "Battery: {}%{}",
+            state.battery,
+            if state.charging { " charging" } else { "" }
+        )
+    } else {
+        "Battery: —".into()
+    };
+    let _ = menu.append(&MenuItem::with_id("battery", battery, false, None));
+    let _ = menu.append(&PredefinedMenuItem::separator());
+    let _ = menu.append(&MenuItem::with_id("quit", "Quit", true, None));
+    menu
+}
+
+const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const RUN_VALUE: &str = "mchose-rs";
+
+fn autostart_command() -> Result<String, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("current exe: {e}"))?;
+    Ok(format!("\"{}\" --start-hidden", exe.display()))
+}
+
+fn autostart_enabled() -> bool {
+    let hkcu = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
+    let Ok(key) = hkcu.open_subkey_with_flags(RUN_KEY, winreg::enums::KEY_READ) else {
+        return false;
+    };
+    matches!(key.get_value::<String, _>(RUN_VALUE), Ok(v) if !v.is_empty())
+}
+
+fn set_autostart(on: bool) -> Result<(), String> {
+    let hkcu = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
+    let key = hkcu
+        .open_subkey_with_flags(RUN_KEY, winreg::enums::KEY_SET_VALUE)
+        .map_err(|e| format!("open Run key: {e}"))?;
+    if on {
+        key.set_value(RUN_VALUE, &autostart_command()?)
+            .map_err(|e| format!("write Run key: {e}"))
+    } else {
+        match key.delete_value(RUN_VALUE) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(format!("remove Run key: {e}")),
+        }
+    }
 }

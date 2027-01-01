@@ -1,4 +1,4 @@
-//! Local custom profile management (JSON in `~/.config/mchose/profiles/`) and
+//! Local custom profile management (JSON in `%APPDATA%\mchose-rs\profiles\`) and
 //! onboard profile slot helpers (slots 0..=2). No cloud features.
 
 use crate::buttons::{self, ButtonBinding, ButtonSlot, Macro, BUTTON_COUNT};
@@ -187,12 +187,7 @@ pub fn onboard_names(dev: &HidRaw) -> [String; ONBOARD_SLOTS] {
 // ------------------------------------------------------ local profile storage
 
 pub fn profiles_dir() -> PathBuf {
-    let base = std::env::var("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| {
-            PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".config")
-        });
-    base.join("mchose/profiles")
+    crate::paths::app_dir().join("profiles")
 }
 
 fn sanitize_filename(name: &str) -> String {
