@@ -8,7 +8,7 @@ One program for MCHOSE mice. DPI, polling rate, buttons, lighting and MagDock, w
 
 Unofficial. Not made by, affiliated with, or endorsed by MCHOSE.
 
-[Download 1.3.0](https://github.com/H4nn3sUL/mchose-rs/releases/tag/v1.3.0)
+[Download 1.4.0](https://github.com/H4nn3sUL/mchose-rs/releases/tag/v1.4.0)
 
 <img src="docs/window.png" width="360" alt="mchose window">
 
@@ -18,7 +18,7 @@ Unofficial. Not made by, affiliated with, or endorsed by MCHOSE.
 
 One executable. Double-click it and the window opens. Closing the window leaves it in the tray. From a terminal, the same file takes a command, prints the result, and exits. There is no second executable, no service, no telemetry, and no Zadig driver.
 
-Windows, Linux and macOS. The browser page works in Chromium with no install, and in Firefox when `mchose web` is running.
+Windows, Linux and macOS are three separate downloads. The browser page works in Chrome or Edge with no install.
 
 Settings, the one-time config backup, presets and the frame log live in the app data folder: `%APPDATA%\mchose-rs` on Windows, `~/.config/mchose-rs` elsewhere.
 
@@ -34,7 +34,7 @@ The window language follows the system the first time, then stays where you set 
 
 [Open the page](https://h4nn3sul.github.io/mchose-rs/).
 
-Chrome, Edge, Opera and Brave use WebHID. Pick the MCHOSE interface, not the boot mouse. Firefox has no WebHID. Run `mchose web` and open http://127.0.0.1:9847. That local page uses the same protocol code as the desktop program, so Firefox, Safari and the rest work while it is running.
+Chrome, Edge, Opera and Brave use WebHID. No download. Pick the vendor interface, not the paired mouse.
 
 The page is the narrow black-and-white controls: DPI, polling rate, sensor toggles, sleep, profiles and L7 lighting. It does not draw a mouse.
 

@@ -114,7 +114,12 @@ fn apply(body: &Value) -> Result<Value, String> {
         Family::G3 => g3_apply(&mouse, body)?,
         Family::V3 => v3_apply(&mouse, body)?,
     }
-    snapshot()
+    // Opening the same HID node twice fails on Windows with error 87.
+    match mouse.family {
+        Family::L7 => l7_state(&mouse),
+        Family::G3 => g3_state(&mouse),
+        Family::V3 => v3_state(&mouse),
+    }
 }
 
 fn link_name(mode: u8) -> &'static str {

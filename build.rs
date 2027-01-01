@@ -29,6 +29,13 @@ fn main() {
         32,
         image::imageops::FilterType::Lanczos3,
     );
+    // Title bar and taskbar scale this. 32px of the photo is an unreadable blob.
+    let window = image::imageops::resize(
+        &img,
+        128,
+        128,
+        image::imageops::FilterType::Lanczos3,
+    );
 
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
     let ico_path = out_dir.join("icon.ico");
@@ -46,8 +53,9 @@ fn main() {
     }
 
     let tray_rs = format!(
-        "pub const TRAY_ICON_W: u32 = 32;\npub const TRAY_ICON_H: u32 = 32;\npub static TRAY_ICON_RGBA: &[u8] = &{:?};\n",
-        tray.as_raw()
+        "pub const TRAY_ICON_W: u32 = 32;\npub const TRAY_ICON_H: u32 = 32;\npub static TRAY_ICON_RGBA: &[u8] = &{:?};\npub const WINDOW_ICON_W: u32 = 128;\npub const WINDOW_ICON_H: u32 = 128;\npub static WINDOW_ICON_RGBA: &[u8] = &{:?};\n",
+        tray.as_raw(),
+        window.as_raw()
     );
     fs::write(out_dir.join("tray_icon.rs"), tray_rs).expect("write tray_icon.rs");
 

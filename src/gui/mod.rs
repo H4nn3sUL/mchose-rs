@@ -2245,9 +2245,9 @@ pub fn run(args: Vec<String>) -> eframe::Result {
         start_hidden: args.iter().any(|a| a == "--start-hidden"),
     };
     let icon = egui::IconData {
-        rgba: TRAY_ICON_RGBA.to_vec(),
-        width: TRAY_ICON_W,
-        height: TRAY_ICON_H,
+        rgba: WINDOW_ICON_RGBA.to_vec(),
+        width: WINDOW_ICON_W,
+        height: WINDOW_ICON_H,
     };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -2414,24 +2414,13 @@ fn install_font(ctx: &egui::Context) {
         );
         chain.push("ui".to_owned());
     }
-    // Always, not only in Chinese. The language picker shows 中文 in every language.
-    if let Some(cjk) = read_font(&[
-        r"C:\Windows\Fonts\msyh.ttc",
-        r"C:\Windows\Fonts\msyh.ttf",
-        r"C:\Windows\Fonts\simsun.ttc",
-        r"C:\Windows\Fonts\msgothic.ttc",
-        r"C:\Windows\Fonts\malgun.ttf",
-        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
-        "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
-        "/System/Library/Fonts/PingFang.ttc",
-        "/System/Library/Fonts/Hiragino Sans GB.ttc",
-    ]) {
-        let mut data = egui::FontData::from_owned(cjk);
-        data.index = 0;
+    // Always, not only in Chinese. Profile names and the 中文 label are CJK
+    // even when the UI language is English. egui cannot parse a TTC, so a
+    // collection is unpacked to one face before it is installed.
+    if let Some(cjk) = load_cjk() {
         fonts
             .font_data
-            .insert("cjk".to_owned(), std::sync::Arc::new(data));
+            .insert("cjk".to_owned(), std::sync::Arc::new(egui::FontData::from_owned(cjk)));
         chain.push("cjk".to_owned());
     }
     if chain.is_empty() {
@@ -2446,12 +2435,117 @@ fn install_font(ctx: &egui::Context) {
 fn read_font(paths: &[&str]) -> Option<Vec<u8>> {
     paths.iter().find_map(|path| {
         let bytes = std::fs::read(path).ok()?;
-        if bytes.is_empty() {
-            None
-        } else {
-            Some(bytes)
-        }
+        if bytes.is_empty() { None } else { Some(bytes) }
     })
+}
+
+fn load_cjk() -> Option<Vec<u8>> {
+    const PATHS: &[&str] = &[
+        r"C:\Windows\Fonts\msyh.ttc",
+        r"C:\Windows\Fonts\msyh.ttf",
+        r"C:\Windows\Fonts\simsun.ttc",
+        r"C:\Windows\Fonts\malgun.ttf",
+        r"C:\Windows\Fonts\msgothic.ttc",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/noto/NotoSansSC-Regular.ttf",
+        "/System/Library/Fonts/PingFang.ttc",
+        "/System/Library/Fonts/Hiragino Sans GB.ttc",
+    ];
+    PATHS.iter().find_map(|path| font_file(path))
+}
+
+fn font_file(path: &str) -> Option<Vec<u8>> {
+    let bytes = std::fs::read(path).ok()?;
+    if bytes.starts_with(b"ttcf") {
+        return extract_sfnt(&bytes, 0);
+    }
+    if bytes.len() > 12 { Some(bytes) } else { None }
+}
+
+fn be16(data: &[u8], at: usize) -> Option<u16> {
+    let b = data.get(at..at + 2)?;
+    Some(u16::from_be_bytes([b[0], b[1]]))
+}
+
+fn be32(data: &[u8], at: usize) -> Option<u32> {
+    let b = data.get(at..at + 4)?;
+    Some(u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+}
+
+/// Pull one face out of a TrueType collection. egui parses a single sfnt only;
+/// handing it the TTC makes every CJK glyph draw as `?`.
+fn extract_sfnt(data: &[u8], index: u32) -> Option<Vec<u8>> {
+    if data.len() < 12 || &data[..4] != b"ttcf" {
+        return None;
+    }
+    let count = be32(data, 8)?;
+    if index >= count {
+        return None;
+    }
+    let face = be32(data, 12 + index as usize * 4)? as usize;
+    if face.checked_add(12)? > data.len() {
+        return None;
+    }
+    let tables = be16(data, face + 4)? as usize;
+    if tables == 0 || tables > 64 {
+        return None;
+    }
+    let dir = face + 12;
+    if dir.checked_add(tables * 16)? > data.len() {
+        return None;
+    }
+    let mut records = Vec::with_capacity(tables);
+    for i in 0..tables {
+        let rec = dir + i * 16;
+        let tag = data.get(rec..rec + 4)?.to_vec();
+        let sum = be32(data, rec + 4)?;
+        let off = be32(data, rec + 8)? as usize;
+        let len = be32(data, rec + 12)? as usize;
+        if off.checked_add(len)? > data.len() || len > 32 * 1024 * 1024 {
+            return None;
+        }
+        records.push((tag, sum, off, len));
+    }
+    let mut cursor = 12 + tables * 16;
+    let mut placed = Vec::with_capacity(tables);
+    for (tag, sum, off, len) in &records {
+        cursor = (cursor + 3) & !3;
+        placed.push((tag.clone(), *sum, cursor, *off, *len));
+        cursor = cursor.checked_add(*len)?;
+    }
+    let mut out = vec![0u8; cursor];
+    out[..12].copy_from_slice(&data[face..face + 12]);
+    for (i, (tag, sum, new_off, old_off, len)) in placed.iter().enumerate() {
+        let rec = 12 + i * 16;
+        out[rec..rec + 4].copy_from_slice(tag);
+        out[rec + 4..rec + 8].copy_from_slice(&sum.to_be_bytes());
+        out[rec + 8..rec + 12].copy_from_slice(&(*new_off as u32).to_be_bytes());
+        out[rec + 12..rec + 16].copy_from_slice(&(*len as u32).to_be_bytes());
+        out[*new_off..*new_off + *len].copy_from_slice(&data[*old_off..*old_off + *len]);
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod font_extract {
+    use super::extract_sfnt;
+
+    #[test]
+    fn yahei_is_one_face() {
+        let path = r"C:\Windows\Fonts\msyh.ttc";
+        if !std::path::Path::new(path).exists() {
+            return;
+        }
+        let raw = std::fs::read(path).unwrap();
+        let face = extract_sfnt(&raw, 0).expect("face");
+        assert!(
+            face.starts_with(&[0, 1, 0, 0]) || face.starts_with(b"OTTO") || face.starts_with(b"true")
+        );
+        assert!(face.windows(4).any(|w| w == b"cmap"));
+        assert!(face.len() > 100_000 && face.len() < raw.len());
+    }
 }
 
 fn appearance_path() -> std::path::PathBuf {
