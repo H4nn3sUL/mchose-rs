@@ -24,14 +24,14 @@ function boot() {
     $("connect").disabled = true;
     return;
   }
-  $("notice").textContent = "Connect, then pick the vendor interface. Not the paired mouse (“gekoppelt”).";
+  $("notice").textContent = "Connect, then pick the vendor interface. Not the paired mouse (“gekoppelt”). Close the mchose window first.";
   $("connect").onclick = connect;
   navigator.hid.getDevices().then(async (list) => {
-    const hit = list.find(isConfig);
+    const hit = pick(list);
     if (!hit) return;
     device = hit;
     try {
-      await device.open();
+      await ensureOpen(device);
       await refresh();
     } catch (e) {
       $("notice").textContent = explain(e);
@@ -52,12 +52,35 @@ function isConfig(dev) {
   return ids.includes(0x11) || ids.includes(0x12) || ids.includes(0x4d);
 }
 
+function pick(list) {
+  return (list || []).filter(isConfig).sort((a, b) => rank(a) - rank(b))[0] || null;
+}
+
+function rank(dev) {
+  const pages = (dev.collections || []).map((c) => c.usagePage);
+  const feature = reports(dev, "featureReports").some((r) => r.reportId === 0x11);
+  if (pages.includes(0xff01) && feature) return 0;
+  if (pages.includes(0xff01)) return 1;
+  return 2;
+}
+
 function explain(err) {
   const msg = String((err && err.message) || err || "");
-  if (/failed to write the report|notallowed/i.test(msg)) {
-    return "The browser refused the report. Close the mchose window, replug the receiver, and pick the vendor interface, not “gekoppelt”.";
+  if (/already open/i.test(msg)) return "The page already has the mouse. Reload once.";
+  if (/failed to (write|open) the (report|device)|notallowed|access denied/i.test(msg)) {
+    return "The browser could not use that interface. Close the mchose window, replug the receiver, and pick the vendor interface, not “gekoppelt”.";
   }
   return msg;
+}
+
+async function ensureOpen(dev) {
+  if (dev.opened) return;
+  try {
+    await dev.open();
+  } catch (e) {
+    if (dev.opened || /already open/i.test(String((e && e.message) || e))) return;
+    throw e;
+  }
 }
 
 async function connect() {
@@ -69,7 +92,7 @@ async function connect() {
     $("notice").textContent = explain(e);
     return;
   }
-  const hit = list.find(isConfig);
+  const hit = pick(list);
   if (!hit) {
     $("notice").textContent = "That entry is not the configuration interface. Pick the vendor one (FF01), not the paired mouse.";
     return;
@@ -77,7 +100,7 @@ async function connect() {
   device = hit;
   sizeOf.clear();
   try {
-    await device.open();
+    await ensureOpen(device);
     await refresh();
   } catch (e) {
     $("notice").textContent = explain(e);
@@ -108,19 +131,29 @@ function lengths(reportId) {
   return out;
 }
 
-function xorPad(payload, len) {
+function bytesOf(view) {
+  if (!view) return new Uint8Array(0);
+  if (view instanceof DataView || ArrayBuffer.isView(view)) {
+    return new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
+  }
+  if (view instanceof ArrayBuffer) return new Uint8Array(view);
+  return new Uint8Array(0);
+}
+
+// Same framing as proto::send: report body is 0xFF, only the command bytes are inverted.
+function encode(payload, len) {
   const raw = new Uint8Array(len);
   raw.fill(0xff);
   payload.forEach((b, i) => {
-    if (i < len) raw[i] = b;
+    if (i < len) raw[i] = b ^ 0xff;
   });
-  return raw.map((b) => b ^ 0xff);
+  return raw;
 }
 
 async function writeHid(report, payload) {
   let last = new Error("Failed to write the report.");
   for (const [kind, len] of lengths(report)) {
-    const wire = xorPad(payload, len);
+    const wire = encode(payload, len);
     try {
       if (kind === "feature") await device.sendFeatureReport(report, wire);
       else await device.sendReport(report, wire);
@@ -140,7 +173,7 @@ function sleep(ms) {
 async function readHid(report) {
   const picked = sizeOf.get(report);
   if (!picked || picked[0] === "feature") {
-    return new Uint8Array(await device.receiveFeatureReport(report));
+    return bytesOf(await device.receiveFeatureReport(report));
   }
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
@@ -151,7 +184,7 @@ async function readHid(report) {
       if (event.reportId !== report) return;
       clearTimeout(timer);
       device.removeEventListener("inputreport", on);
-      const body = new Uint8Array(event.data.buffer);
+      const body = bytesOf(event.data);
       const out = new Uint8Array(body.length + 1);
       out[0] = event.reportId;
       out.set(body, 1);
@@ -161,18 +194,31 @@ async function readHid(report) {
   });
 }
 
+function hex(bytes) {
+  return Array.from(bytes || []).slice(0, 16).map((b) => b.toString(16).padStart(2, "0")).join(" ");
+}
+
+function decodeReply(reply, report, command) {
+  if (!reply || reply.length < 2) return null;
+  const start = reply[0] === report ? 1 : 0;
+  if ((reply[start] ^ 0xff) !== command) return null;
+  const rest = reply.subarray(start + 1);
+  if (!Array.from(rest).some((b) => b !== 0)) return null;
+  return Array.from(rest, (b) => b ^ 0xff);
+}
+
 async function l7Request(report, payload) {
-  let last = null;
+  let last = new Uint8Array(0);
   for (let attempt = 0; attempt < 6; attempt++) {
     if (attempt) await sleep(30 * (attempt + 1));
     await writeHid(report, payload);
-    await sleep(25);
+    await sleep(30);
     const reply = await readHid(report);
-    const plain = Array.from(reply).slice(1).map((b) => b ^ 0xff);
-    last = plain;
-    if (plain[0] === payload[0] && plain.slice(1).some((b) => b !== 0)) return plain.slice(1);
+    last = reply;
+    const plain = decodeReply(reply, report, payload[0]);
+    if (plain) return plain;
   }
-  throw new Error(last ? "no reply" : "no reply");
+  throw new Error("no reply (" + hex(last) + ")");
 }
 
 function u16(b, i) {
@@ -196,7 +242,14 @@ async function hidState() {
       note: "This browser page writes the L7 family. G3 and V3 need the desktop program.",
     };
   }
-  const id = await l7Request(0x11, [0x06]);
+  let id = await l7Request(0x11, [0x06]);
+  for (let i = 0; i < 3 && u16(id, 0) === 0; i++) {
+    await sleep(120);
+    id = await l7Request(0x11, [0x06]);
+  }
+  if (u16(id, 0) === 0) {
+    throw new Error("The mouse answered empty. Close the mchose window and replug the receiver.");
+  }
   let firmware = "";
   try {
     const fw = await l7Request(0x11, [0x04, 0x00]);
