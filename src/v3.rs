@@ -184,8 +184,15 @@ pub fn model_spec(pid: u16, name: &str) -> ModelSpec {
     if up.contains("G3 V3") || pid == 0x4029 {
         return ModelSpec { dpi_max: 12000, rates: &RATES_1K, lod: LodKind::TwoStep };
     }
-    if up.contains("V7") || matches!(pid, 0x402A | 0x1016) {
+    if up.contains("V7") || pid == 0x402A {
         return ModelSpec { dpi_max: 26000, rates: &RATES_1K, lod: LodKind::TwoStep };
+    }
+    // 0x1016 is the shared dongle for V7 and G3 V3. A name match above already
+    // classified a real V7 or G3 V3. An unnamed 0x1016 node must not be offered
+    // 26000 DPI or 8 kHz. A7 V3 and the other unnamed mice stay on the 26k/8k
+    // fallback the rest of the family uses.
+    if pid == 0x1016 {
+        return ModelSpec { dpi_max: 12000, rates: &RATES_1K, lod: LodKind::TwoStep };
     }
     ModelSpec { dpi_max: 26000, rates: &RATES_8K, lod: LodKind::TwoStep }
 }

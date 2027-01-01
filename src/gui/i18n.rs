@@ -94,6 +94,9 @@ pub fn system_lang() -> Lang {
 }
 
 pub fn tr(en: &str) -> String {
+    if let Some(v) = super::extra::lookup(lang().code(), en) {
+        return v.to_string();
+    }
     let table = match lang() {
         Lang::En => return en.to_string(),
         Lang::De => DE,

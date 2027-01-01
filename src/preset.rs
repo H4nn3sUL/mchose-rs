@@ -14,7 +14,9 @@ pub struct Preset {
     pub stage: u8,
     pub dpi: u16,
     pub rate_hz: u32,
-    /// 0 = 1 mm, 1 = 2 mm
+    /// 0 = 1 mm (wire 1), 1 = 2 mm (wire 2), 2 = 0.7 mm (wire 0).
+    /// Built-in presets stay at 0 and 1. Wire 0 has its own code so saving a
+    /// preset on a 42k sensor does not raise 0.7 mm to 1 mm.
     pub lod: u8,
     pub motion_sync: bool,
     pub ripple: bool,
@@ -108,6 +110,24 @@ impl Preset {
     }
 }
 
+/// 0 = 1 mm (wire 1), 1 = 2 mm (wire 2), 2 = 0.7 mm (wire 0).
+pub fn lod_code_to_wire(lod: u8) -> u8 {
+    match lod {
+        0 => 1,
+        2 => 0,
+        _ => 2,
+    }
+}
+
+/// Inverse of [`lod_code_to_wire`]. Wire 1 stays code 0 so the CS preset still matches.
+pub fn lod_code_from_wire(wire: u8) -> u8 {
+    match wire {
+        2 => 1,
+        0 => 2,
+        _ => 0,
+    }
+}
+
 /// Apply the whole preset. The block-borne settings go in one write; rate
 /// and sensor settings have their own commands and cannot be folded in.
 pub fn apply(dev: &HidRaw, p: &Preset) -> io::Result<()> {
@@ -132,19 +152,26 @@ pub fn apply_with_max_game_mode(
     logln!("preset: applying {p:?} (max_game_mode={max_game_mode})");
     let stage = (p.stage as usize).min(DPI_STAGES - 1);
 
+    let (wired, spec) = match proto::identity(dev) {
+        Ok(id) => (id.connect_mode != 1, proto::model_spec(id.pid, "")),
+        Err(_) => (false, proto::model_spec(0, "")),
+    };
     let mut c = Config::read(dev)?;
     c.set_dpi(stage, p.dpi);
-    c.set_dpi_stage(stage as u8);
+    c.set_link_dpi_stage(stage as u8, wired);
     c.set_debounce_ms(p.debounce_ms);
     c.set_sleep_minutes(p.sleep_min);
     c.write(dev)?;
     let _after = proto::confirm(dev, &c)?;
 
     if let Some(index) = proto::rate_index(p.rate_hz) {
-        proto::set_report_rate(dev, index, index)?;
+        if wired {
+            proto::set_report_rate(dev, index, c.wireless_rate_index())?;
+        } else {
+            proto::set_report_rate(dev, c.wired_rate_index(), index)?;
+        }
     }
-    // Preset lod 0/1 maps to wire 1 (1 mm) / 2 (2 mm) across both 2-step and 3-step models.
-    let lod_wire = if p.lod == 0 { 1 } else { 2 };
+    let lod_wire = spec.lod.normalize_wire(lod_code_to_wire(p.lod));
     proto::set_sensor_settings(
         dev,
         lod_wire,
@@ -161,12 +188,15 @@ pub fn apply_with_max_game_mode(
 pub fn current(dev: &HidRaw) -> io::Result<Preset> {
     let c = Config::read(dev)?;
     let (ripple, angle_snap, motion_sync) = c.perf_flags();
-    let stage = c.wireless_dpi_stage().min(DPI_STAGES as u8 - 1);
-    let lod = if c.lod_wire() == 2 { 1 } else { 0 };
+    let wired = proto::identity(dev)
+        .map(|id| id.connect_mode != 1)
+        .unwrap_or(false);
+    let stage = c.link_dpi_stage(wired).min(DPI_STAGES as u8 - 1);
+    let lod = lod_code_from_wire(c.lod_wire());
     Ok(Preset {
         stage,
         dpi: c.dpi(stage as usize),
-        rate_hz: proto::rate_hz(c.wireless_rate_index()).unwrap_or(0),
+        rate_hz: proto::rate_hz(c.link_rate_index(wired)).unwrap_or(0),
         lod,
         motion_sync,
         ripple,
@@ -274,6 +304,11 @@ mod tests {
         );
         let old = saved["old"];
         assert_eq!(old.game_mode, 0);
+        assert_eq!(lod_code_to_wire(0), 1);
+        assert_eq!(lod_code_to_wire(1), 2);
+        assert_eq!(lod_code_from_wire(0), 2);
+        assert_eq!(lod_code_to_wire(lod_code_from_wire(0)), 0);
+        assert_eq!(lod_code_from_wire(1), 0);
         assert!(old.matches_live(&CS, 3));
         assert!(CS.matches_live(&Preset { game_mode: 2, ..CS }, 2));
         assert!(!CS.matches_live(&Preset { game_mode: 1, ..CS }, 2));

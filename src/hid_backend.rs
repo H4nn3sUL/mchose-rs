@@ -79,8 +79,12 @@ impl HidRaw {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "empty HID report"));
         }
         let n = self.device.write(payload).map_err(to_io)?;
+        // hidapi's Windows backend returns 0 when WriteFile completes inline.
+        // That is a full write, not a truncated one. A non-zero short count is
+        // still a failure. Linux hidraw never reports success with a zero count.
+        let inline = cfg!(windows) && n == 0;
         let stripped = payload[0] == 0 && n + 1 == payload.len();
-        if n != payload.len() && !stripped {
+        if n != payload.len() && !stripped && !inline {
             return Err(io::Error::new(
                 io::ErrorKind::WriteZero,
                 format!("short write: {n} of {} bytes", payload.len()),
@@ -376,9 +380,11 @@ const FILE_SHARE_WRITE: u32 = 0x2;
 const OPEN_EXISTING: u32 = 3;
 #[cfg(windows)]
 const FILE_ATTRIBUTE_NORMAL: u32 = 0x80;
-/// `CTL_CODE(FILE_DEVICE_KEYBOARD, 100, METHOD_NEITHER, FILE_ANY_ACCESS)`.
+/// `CTL_CODE(FILE_DEVICE_KEYBOARD, 1, METHOD_NEITHER, FILE_ANY_ACCESS)`.
+/// Function 1 is the raw report descriptor. Function 100 (0x000B0193) is the
+/// collection descriptor and cannot classify L7 / G3 / V3.
 #[cfg(windows)]
-const IOCTL_HID_GET_REPORT_DESCRIPTOR: u32 = 0x000B_0193;
+const IOCTL_HID_GET_REPORT_DESCRIPTOR: u32 = 0x000B_0007;
 #[cfg(windows)]
 const INVALID_HANDLE_VALUE: HANDLE = -1isize as HANDLE;
 

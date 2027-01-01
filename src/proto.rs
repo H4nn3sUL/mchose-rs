@@ -480,8 +480,12 @@ impl Config {
                 return Ok(Self { body });
             }
             if attempt > 0 {
-                logln!("config channel answered zeroes, re-selecting the profile");
-                set_profile(dev, 0)?;
+                // A zero block means the long report is wedged, not that the
+                // mouse should change profile. Writing profile 0 here switched
+                // a live mouse onto onboard slot 1. Nudge the short report
+                // instead and leave the active profile alone.
+                logln!("config channel answered zeroes, nudging the short report");
+                let _ = send(dev, REPORT_SHORT, &[0x02, 0x00]);
             }
             sleep(Duration::from_millis(150 * (attempt + 1) as u64));
         }
@@ -588,6 +592,34 @@ impl Config {
     pub fn set_dpi_stage(&mut self, v: u8) {
         self.body[1] = (self.body[1] & 0xF0) | (v & 0x0F);
         self.body[2] = (self.body[2] & 0xF0) | (v & 0x0F);
+    }
+
+    /// Set the active DPI stage on one link. A cabled mouse must not have its
+    /// wireless stage overwritten, and a 2.4 GHz mouse must not have its wired
+    /// stage overwritten.
+    pub fn set_link_dpi_stage(&mut self, v: u8, wired: bool) {
+        let v = v & 0x0F;
+        if wired {
+            self.body[1] = (self.body[1] & 0xF0) | v;
+        } else {
+            self.body[2] = (self.body[2] & 0xF0) | v;
+        }
+    }
+
+    pub fn link_dpi_stage(&self, wired: bool) -> u8 {
+        if wired {
+            self.wired_dpi_stage()
+        } else {
+            self.wireless_dpi_stage()
+        }
+    }
+
+    pub fn link_rate_index(&self, wired: bool) -> u8 {
+        if wired {
+            self.wired_rate_index()
+        } else {
+            self.wireless_rate_index()
+        }
     }
 
     pub fn dpi(&self, stage: usize) -> u16 {
@@ -875,7 +907,10 @@ pub fn set_dpi_xy(
         let y_ok = !c.supports_xy_dpi()
             || (0..DPI_STAGES).all(|i| c.dpi_y(i) == dpi_y[i]);
         let x_ok = (0..DPI_STAGES).all(|i| c.dpi(i) == dpi_x[i]);
-        if c.enabled_stages() == count && c.wireless_dpi_stage() == active && x_ok && y_ok {
+        // A cabled mouse updates the wired nibble. Either link accepting the
+        // stage we sent is a successful write.
+        let stage_ok = c.wireless_dpi_stage() == active || c.wired_dpi_stage() == active;
+        if c.enabled_stages() == count && stage_ok && x_ok && y_ok {
             return Ok(c);
         }
         last = Some(c);

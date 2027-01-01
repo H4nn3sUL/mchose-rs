@@ -342,28 +342,37 @@ fn g3_apply(mouse: &Mouse, body: &Value) -> Result<(), String> {
 }
 
 fn v3_state(mouse: &Mouse) -> Result<Value, String> {
+    let spec = v3::model_spec(mouse.pid, &mouse.name);
+    let info = v3::info(&mouse.dev).map_err(|e| e.to_string())?;
     let common = v3::CommonConfig::read(&mouse.dev).map_err(|e| e.to_string())?;
     let dpi = v3::DpiConfig::read(&mouse.dev, common.profile_index).map_err(|e| e.to_string())?;
     let stage = dpi.dpi_index as usize;
+    let wired = !v3::is_dongle(mouse.pid);
+    let rate_index = if wired { common.usb_rate } else { common.wireless_rate };
+    let lod = if spec.lod == v3::LodKind::FiveStep {
+        v3::read_lod(&mouse.dev, common.profile_index).unwrap_or(0)
+    } else {
+        common.sensor_lod_index(spec.lod)
+    };
     Ok(json!({
         "present": true,
         "model": mouse.name,
         "family": "v3",
         "firmware": v3::version(&mouse.dev, 0).unwrap_or_else(|_| "unknown".into()),
-        "battery": 0,
-        "charging": false,
-        "link": "v3",
-        "online": true,
+        "battery": info.battery,
+        "charging": info.charging,
+        "link": if wired { "wired" } else { "2.4 GHz" },
+        "online": wired || info.connect_status != 0 || info.battery > 0,
         "dpi": dpi.dpi.get(stage).copied().unwrap_or(0),
         "stage": stage,
-        "rates": L7_RATES,
-        "rate": L7_RATES.get(common.usb_rate as usize).copied().unwrap_or(0),
+        "rates": spec.rates,
+        "rate": spec.rates.get(rate_index as usize).copied().unwrap_or(0),
         "sleep": if common.sleep_disabled { 0 } else { common.sleep_min },
         "debounce": common.left_debounce_ms,
-        "lod": common.sensor & 3,
-        "ripple": common.sensor & 4 != 0,
-        "angle": common.sensor & 8 != 0,
-        "motion": common.sensor & 16 != 0,
+        "lod": lod,
+        "ripple": common.ripple(),
+        "angle": common.angle_snap(),
+        "motion": common.motion_sync(),
         "profile": common.profile_index,
         "profiles": 3,
         "light": Value::Null,

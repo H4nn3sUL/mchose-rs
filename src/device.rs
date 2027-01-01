@@ -86,12 +86,20 @@ pub fn family_of(node: &Node) -> Family {
         Family::V3
     } else if hidraw::has_feature_report(&node.descriptor) {
         Family::L7
+    } else if node.descriptor.is_empty() {
+        // macOS cannot read the report descriptor. An empty buffer is not a
+        // G3 mouse; guessing G3 is what labeled L7 mice as G3 there. Probing
+        // still tries every family.
+        Family::L7
     } else {
         Family::G3
     }
 }
 
 fn is_preferred_wired(node: &Node) -> bool {
+    if node.descriptor.is_empty() {
+        return !proto::is_dongle_pid(node.pid) && !v3::is_dongle(node.pid);
+    }
     match family_of(node) {
         Family::L7 => !proto::is_dongle_pid(node.pid),
         Family::G3 => node.pid == 0x418c,

@@ -1748,13 +1748,11 @@ fn g3_restore(m: &Mouse, from: &str) -> R {
     if raw.len() != g3::FRAME {
         return Err(format!("{from} is {} bytes, expected {}", raw.len(), g3::FRAME));
     }
-    let c = g3::Config::parse(&raw).map_err(io)?;
-    c.write(&m.dev).map_err(io)?;
-    std::thread::sleep(std::time::Duration::from_millis(60));
-    let got = g3::Config::read(&m.dev).map_err(io)?;
-    if got != c {
-        return Err("the mouse did not take the restored config".into());
+    let want = g3::Config::parse(&raw).map_err(io)?;
+    if let Some(path) = g3::backup_once(&m.dev).map_err(io)? {
+        println!("saved the original config to {}", path.display());
     }
+    g3::edit(m, |c| *c = want.clone()).map_err(io)?;
     println!("restored from {from}");
     Ok(())
 }
@@ -2058,7 +2056,7 @@ fn v3_stage(m: &Mouse, n: u8) -> R {
         return Err(format!("only stages 0-{} are enabled", current.dpi_count - 1));
     }
     let d = v3_edit_dpi(m, |d| d.dpi_index = n)?;
-    let _ = v3::edit_common(m, |c| c.dpi_index = n);
+    v3::edit_common(m, |c| c.dpi_index = n).map_err(io)?;
     println!("active stage {n} ({} dpi)", d.dpi[n as usize]);
     Ok(())
 }
