@@ -1,10 +1,8 @@
 //! One window for the mouse. Everything applies as you touch it.
 //!
-//! Preserves the project's original palette and widget style while exposing
-//! all non-cloud M HUB tabs: Buttons, DPI, Lighting, Performance, and Other.
+//! Same narrow layout as 1.0: header, onboard slots, tabs, scroll.
+//! Black and white instead of purple, light or dark, five languages.
 //! Closing the window hides it in the tray unless `--no-tray` was passed.
-
-#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 include!(concat!(env!("OUT_DIR"), "/tray_icon.rs"));
 
@@ -26,10 +24,13 @@ use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::thread;
 
-#[path = "gui/slider.rs"]
+#[path = "slider.rs"]
 mod slider;
-#[path = "gui/theme.rs"]
+#[path = "theme.rs"]
 mod theme;
+#[path = "i18n.rs"]
+mod i18n;
+use i18n::tr;
 use slider::EditableSlider;
 
 const RATES: [u32; 6] = [125, 500, 1000, 2000, 4000, 8000];
@@ -218,21 +219,23 @@ fn worker(rx: Receiver<Cmd>, tx: Sender<Msg>, ctx: egui::Context) {
                     Cmd::DockSyncBattery => {
                         let snap = read_any(&m)?;
                         if !snap.online {
-                            return Err("mouse is offline; cannot sync MagDock to battery".into());
+                            return Err(tr("mouse is offline; cannot sync MagDock to battery"));
                         }
                         let cur = dock.read_state().map_err(str_err)?;
                         let target = dock::battery_dock_state(&cur, snap.battery, 10, None);
                         dock.write_state(&target).map_err(str_err)?;
-                        status = Some(format!(
-                            "MagDock synced to battery ({}% -> {} {})",
-                            snap.battery,
-                            target.mode,
-                            dock::format_hex_color(target.color)
+                        status = Some(i18n::fill(
+                            "MagDock synced to battery ({0}% -> {1} {2})",
+                            &[
+                                &snap.battery.to_string(),
+                                &target.mode.to_string(),
+                                &dock::format_hex_color(target.color),
+                            ],
                         ));
                     }
                     Cmd::DockReset => {
                         dock.reset().map_err(str_err)?;
-                        status = Some("MagDock lighting reset".into());
+                        status = Some(tr("MagDock lighting reset"));
                     }
                     _ => {}
                 }
@@ -260,31 +263,40 @@ fn worker(rx: Receiver<Cmd>, tx: Sender<Msg>, ctx: egui::Context) {
                         }
                         Cmd::ProfileRename(slot, name) => {
                             proto::write_profile_name(dev, *slot, name).map_err(str_err)?;
-                            status = Some(format!("Profile {slot} renamed"));
+                            status = Some(i18n::fill(
+                                "Profile {0} renamed",
+                                &[&(slot + 1).to_string()],
+                            ));
                         }
                         Cmd::ProfileSaveLocal(name) => {
                             let p = profile::capture_from_mouse(dev, spec, name).map_err(str_err)?;
                             profile::save_profile(&p).map_err(str_err)?;
-                            status = Some(format!("Saved profile {name:?}"));
+                            status = Some(i18n::fill("Saved profile {0}", &[name]));
                         }
                         Cmd::ProfileApplyLocal(name, slot) => {
                             let p = profile::load_profile(name).map_err(str_err)?;
                             profile::apply_to_onboard(dev, spec, *slot, &p).map_err(str_err)?;
-                            status = Some(format!("Loaded {name:?} into slot {slot}"));
+                            status = Some(i18n::fill(
+                                "Loaded {0} into slot {1}",
+                                &[name, &(slot + 1).to_string()],
+                            ));
                         }
                         Cmd::ProfileDeleteLocal(name) => {
                             profile::delete_profile(name).map_err(str_err)?;
-                            status = Some(format!("Deleted profile {name:?}"));
+                            status = Some(i18n::fill("Deleted profile {0}", &[name]));
                         }
                         Cmd::ProfileExport(name, path) => {
                             let p = profile::load_profile(name).map_err(str_err)?;
                             profile::export_file(&p, path).map_err(str_err)?;
-                            status = Some(format!("Exported to {}", path.display()));
+                            status = Some(i18n::fill(
+                                "Exported to {0}",
+                                &[&path.display().to_string()],
+                            ));
                         }
                         Cmd::ProfileImport(path) => {
                             let p = profile::import_file(path).map_err(str_err)?;
                             profile::save_profile(&p).map_err(str_err)?;
-                            status = Some(format!("Imported profile {:?}", p.name));
+                            status = Some(i18n::fill("Imported profile {0}", &[&p.name]));
                         }
                         Cmd::DpiXy { stage, x, y } => {
                             let cur = Config::read(dev).map_err(str_err)?;
@@ -329,7 +341,7 @@ fn worker(rx: Receiver<Cmd>, tx: Sender<Msg>, ctx: egui::Context) {
                         Cmd::DpiReset => {
                             let d = spec.default_dpi;
                             proto::set_dpi_xy(dev, 2, DPI_STAGES as u8, &d, &d).map_err(str_err)?;
-                            status = Some("DPI reset to defaults".into());
+                            status = Some(tr("DPI reset to defaults"));
                         }
                         Cmd::Stage(n) => edit_l7(dev, |c| c.set_dpi_stage(*n))?,
                         Cmd::Rate(index) => {
@@ -373,30 +385,36 @@ fn worker(rx: Receiver<Cmd>, tx: Sender<Msg>, ctx: egui::Context) {
                         Cmd::ButtonResetAll => {
                             proto::reset_buttons(dev).map_err(str_err)?;
                             thread::sleep(std::time::Duration::from_millis(120));
-                            status = Some("Buttons restored to defaults".into());
+                            status = Some(tr("Buttons restored to defaults"));
                         }
                         Cmd::MacroSave(mac) => {
                             buttons::save_macro(mac).map_err(str_err)?;
-                            status = Some(format!("Saved macro {:?}", mac.name));
+                            status = Some(i18n::fill("Saved macro {0}", &[&mac.name]));
                         }
                         Cmd::MacroDelete(name) => {
                             buttons::delete_macro(name).map_err(str_err)?;
-                            status = Some(format!("Deleted macro {name:?}"));
+                            status = Some(i18n::fill("Deleted macro {0}", &[name]));
                         }
                         Cmd::MacroBind(slot, name) => {
                             let mac = buttons::load_macro(name).map_err(str_err)?;
                             buttons::upload_macro(dev, *slot, &mac).map_err(str_err)?;
-                            status = Some(format!("Bound {name:?} to {}", slot.label()));
+                            status = Some(i18n::fill(
+                                "Bound {0} to {1}",
+                                &[name, &tr(slot.label())],
+                            ));
                         }
                         Cmd::MacroExport(name, path) => {
                             let mac = buttons::load_macro(name).map_err(str_err)?;
                             buttons::export_macro(&mac, path).map_err(str_err)?;
-                            status = Some(format!("Exported macro to {}", path.display()));
+                            status = Some(i18n::fill(
+                                "Exported macro to {0}",
+                                &[&path.display().to_string()],
+                            ));
                         }
                         Cmd::MacroImport(path) => {
                             let mac = buttons::import_macro(path).map_err(str_err)?;
                             buttons::save_macro(&mac).map_err(str_err)?;
-                            status = Some(format!("Imported macro {:?}", mac.name));
+                            status = Some(i18n::fill("Imported macro {0}", &[&mac.name]));
                         }
                         Cmd::MouseLightWrite(l) => {
                             proto::write_mouse_light(dev, l).map_err(str_err)?;
@@ -407,23 +425,32 @@ fn worker(rx: Receiver<Cmd>, tx: Sender<Msg>, ctx: egui::Context) {
                                 let _ = std::fs::create_dir_all(dir);
                             }
                             std::fs::write(path, c.body).map_err(str_err)?;
-                            status = Some(format!("Backup saved to {}", path.display()));
+                            status = Some(i18n::fill(
+                                "Backup saved to {0}",
+                                &[&path.display().to_string()],
+                            ));
                         }
                         Cmd::Restore(path) => {
                             let raw = std::fs::read(path).map_err(str_err)?;
                             if raw.len() != 63 {
-                                return Err(format!("expected 63-byte config, got {}", raw.len()));
+                                return Err(i18n::fill(
+                                    "expected 63-byte config, got {0}",
+                                    &[&raw.len().to_string()],
+                                ));
                             }
                             let mut c = Config::read(dev).map_err(str_err)?;
                             c.body.copy_from_slice(&raw);
                             c.write(dev).map_err(str_err)?;
                             proto::confirm(dev, &c).map_err(str_err)?;
-                            status = Some(format!("Restored from {}", path.display()));
+                            status = Some(i18n::fill(
+                                "Restored from {0}",
+                                &[&path.display().to_string()],
+                            ));
                         }
                         Cmd::FactoryReset => {
                             proto::factory_reset(dev).map_err(str_err)?;
                             thread::sleep(std::time::Duration::from_millis(200));
-                            status = Some("Active onboard profile reset to factory defaults".into());
+                            status = Some(tr("Active onboard profile reset to factory defaults"));
                         }
                         Cmd::DockWrite(_) | Cmd::DockSyncBattery | Cmd::DockReset => {}
                     }
@@ -952,99 +979,72 @@ impl eframe::App for App {
         theme::apply(ui.ctx());
         Frame::new()
             .fill(bg())
-            .inner_margin(Margin::symmetric(18, 16))
+            .inner_margin(Margin::symmetric(24, 20))
             .show(ui, |ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(12.0, 10.0);
-                ui.horizontal_top(|ui| {
-                    ui.vertical(|ui| {
-                        ui.set_width(228.0);
-                        self.side(ui);
-                    });
-                    ui.add_space(8.0);
-                    ui.vertical(|ui| {
-                        self.header(ui);
-                        if let Some(e) = self.error.clone() {
-                            self.notice(ui, &e, bad());
-                        } else if let Some(s) = self.status.clone() {
-                            self.notice(ui, &s, hot());
+                ui.spacing_mut().item_spacing = Vec2::new(10.0, 10.0);
+                self.header(ui);
+                self.appearance_row(ui);
+                if let Some(e) = self.error.clone() {
+                    self.notice(ui, &e, bad());
+                } else if let Some(s) = self.status.clone() {
+                    self.notice(ui, &s, hot());
+                }
+                if !self.state.present {
+                    ui.add_space(10.0);
+                    ui.label(RichText::new(tr("Reading the mouse…")).color(muted()));
+                    return;
+                }
+                ui.add_space(4.0);
+                if self.state.family != Family::G3 {
+                    self.onboard_strip(ui);
+                }
+                self.tab_bar(ui);
+                ui.add_space(4.0);
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(10.0, 8.0);
+                        match self.tab {
+                            Tab::Buttons => self.buttons_tab(ui),
+                            Tab::Dpi => self.dpi_tab(ui),
+                            Tab::Lighting => self.lighting_tab(ui),
+                            Tab::Performance => self.performance_tab(ui),
+                            Tab::Other => self.other_tab(ui),
                         }
-                        if !self.state.present {
-                            ui.add_space(8.0);
-                            ui.label(RichText::new("Looking for a MCHOSE mouse…").color(muted()));
-                            return;
-                        }
-                        self.tab_bar(ui);
-                        egui::ScrollArea::vertical()
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| {
-                                ui.spacing_mut().item_spacing = Vec2::new(10.0, 8.0);
-                                match self.tab {
-                                    Tab::Buttons => self.buttons_tab(ui),
-                                    Tab::Dpi => self.dpi_tab(ui),
-                                    Tab::Lighting => self.lighting_tab(ui),
-                                    Tab::Performance => self.performance_tab(ui),
-                                    Tab::Other => self.other_tab(ui),
-                                }
-                            });
                     });
-                });
             });
     }
 }
 
 impl App {
-    fn side(&mut self, ui: &mut egui::Ui) {
-        card(ui, |ui| {
-            let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 168.0), egui::Sense::hover());
-            theme::paint_mouse(ui.painter(), rect.shrink(8.0));
-            ui.add_space(4.0);
-            ui.label(
-                RichText::new(if self.state.present {
-                    self.state.model.as_str()
-                } else {
-                    "No mouse"
-                })
-                .color(ink())
-                .size(16.0)
-                .strong(),
-            );
-            if self.state.present {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(format!("{}%", self.state.battery))
-                            .color(theme::good())
-                            .size(12.0),
-                    );
-                    ui.label(RichText::new(&self.state.link).color(muted()).size(12.0));
-                });
-            }
-        });
-        ui.add_space(8.0);
-        ui.label(RichText::new("Appearance").color(muted()).size(11.0));
+    fn appearance_row(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            if chip(ui, "Light", theme::is_light(), 70.0).clicked() {
+            if chip(ui, "Light", theme::is_light(), 72.0).clicked() {
                 theme::set_light(true);
                 save_appearance();
             }
-            if chip(ui, "Dark", !theme::is_light(), 70.0).clicked() {
+            if chip(ui, "Dark", !theme::is_light(), 72.0).clicked() {
                 theme::set_light(false);
                 save_appearance();
             }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                egui::ComboBox::from_id_salt("lang")
+                    .width(108.0)
+                    .selected_text(i18n::lang().native_name())
+                    .show_ui(ui, |ui| {
+                        for lang in i18n::Lang::ALL {
+                            if ui
+                                .selectable_label(i18n::lang() == lang, lang.native_name())
+                                .clicked()
+                            {
+                                i18n::set_lang(lang);
+                                install_font(ui.ctx());
+                                save_appearance();
+                            }
+                        }
+                    });
+            });
         });
-        ui.horizontal(|ui| {
-            for shape in 0..3 {
-                let active = theme::shape() == shape;
-                if chip(ui, theme::shape_name(shape), active, 68.0).clicked() {
-                    theme::set_shape(shape);
-                    save_appearance();
-                }
-            }
-        });
-        if self.state.present && self.state.family != Family::G3 {
-            ui.add_space(6.0);
-            ui.label(RichText::new("Onboard").color(muted()).size(11.0));
-            self.onboard_strip(ui);
-        }
     }
 
     fn header(&mut self, ui: &mut egui::Ui) {
@@ -1068,16 +1068,16 @@ impl App {
                         self.send(Cmd::Refresh);
                     }
                     ui.add_space(6.0);
-                    let battery = format!(
-                        "{} %{}",
-                        self.state.battery,
-                        if self.state.charging { " charging" } else { "" }
-                    );
+                    let battery = if self.state.charging {
+                        format!("{}% {}", self.state.battery, tr("charging"))
+                    } else {
+                        format!("{}%", self.state.battery)
+                    };
                     ui.label(RichText::new(battery).color(muted()).size(12.0));
                     ui.add_space(8.0);
                     ui.label(
-                        RichText::new(&self.state.link)
-                            .color(if self.state.online { muted() } else { bad() })
+                        RichText::new(tr(&self.state.link))
+                            .color(if self.state.online { theme::good() } else { bad() })
                             .size(12.0),
                     );
                 }
@@ -1085,11 +1085,14 @@ impl App {
         });
         if self.state.present && !self.state.firmware.is_empty() {
             let fw = if self.state.receiver_fw.is_empty() {
-                format!("firmware {}", self.state.firmware)
+                format!("{} {}", tr("firmware"), self.state.firmware)
             } else {
                 format!(
-                    "mouse {} · receiver {}",
-                    self.state.firmware, self.state.receiver_fw
+                    "{} {} · {} {}",
+                    tr("Mouse FW"),
+                    self.state.firmware,
+                    tr("Receiver FW"),
+                    self.state.receiver_fw
                 )
             };
             ui.label(RichText::new(fw).color(muted()).size(11.0));
@@ -1110,7 +1113,7 @@ impl App {
             for i in 0..ONBOARD_SLOTS {
                 let raw = &self.state.profile_names[i];
                 let label = if raw.is_empty() {
-                    format!("Profile {}", i + 1)
+                    format!("{} {}", tr("Profile"), i + 1)
                 } else {
                     raw.clone()
                 };
@@ -1164,7 +1167,7 @@ impl App {
                         self.selected_slot = slot;
                     }
                     ui.label(
-                        RichText::new(binding.label_for(slot))
+                        RichText::new(binding_text(&binding, slot))
                             .color(if selected { hot() } else { ink() })
                             .size(13.0),
                     );
@@ -1185,7 +1188,7 @@ impl App {
         });
 
         ui.add_space(8.0);
-        section(ui, &format!("Assign to {}", self.selected_slot.label()));
+        section(ui, &format!("{} {}", tr("Assign to"), tr(self.selected_slot.label())));
         card(ui, |ui| {
             let cats = [
                 (BtnCat::Mouse, "Mouse"),
@@ -1213,7 +1216,7 @@ impl App {
             ui.add_space(6.0);
             ui.add(
                 egui::TextEdit::singleline(&mut self.btn_search)
-                    .hint_text("Filter actions…")
+                    .hint_text(tr("Filter actions…"))
                     .desired_width(f32::INFINITY),
             );
             let q = self.btn_search.to_lowercase();
@@ -1223,7 +1226,7 @@ impl App {
             match self.btn_cat {
                 BtnCat::Mouse => {
                     for a in MouseAction::ALL {
-                        if q.is_empty() || a.label().to_lowercase().contains(&q) {
+                        if q.is_empty() || action_matches(a.label(), &q) {
                             if chip(ui, a.label(), false, ui.available_width()).clicked() {
                                 self.send(Cmd::ButtonSet(slot, ButtonBinding::Mouse(a)));
                             }
@@ -1232,7 +1235,7 @@ impl App {
                 }
                 BtnCat::Dpi => {
                     for a in DpiAction::ALL {
-                        if q.is_empty() || a.label().to_lowercase().contains(&q) {
+                        if q.is_empty() || action_matches(a.label(), &q) {
                             if chip(ui, a.label(), false, ui.available_width()).clicked() {
                                 self.send(Cmd::ButtonSet(slot, ButtonBinding::Dpi(a)));
                             }
@@ -1241,7 +1244,7 @@ impl App {
                 }
                 BtnCat::Media => {
                     for a in MediaAction::ALL {
-                        if q.is_empty() || a.label().to_lowercase().contains(&q) {
+                        if q.is_empty() || action_matches(a.label(), &q) {
                             if chip(ui, a.label(), false, ui.available_width()).clicked() {
                                 self.send(Cmd::ButtonSet(slot, ButtonBinding::Media(a)));
                             }
@@ -1250,7 +1253,7 @@ impl App {
                 }
                 BtnCat::System => {
                     for a in SystemAction::ALL {
-                        if q.is_empty() || a.label().to_lowercase().contains(&q) {
+                        if q.is_empty() || action_matches(a.label(), &q) {
                             if chip(ui, a.label(), false, ui.available_width()).clicked() {
                                 self.send(Cmd::ButtonSet(slot, ButtonBinding::System(a)));
                             }
@@ -1259,7 +1262,7 @@ impl App {
                 }
                 BtnCat::Profiles => {
                     for a in ProfileSwitchAction::ALL {
-                        if q.is_empty() || a.label().to_lowercase().contains(&q) {
+                        if q.is_empty() || action_matches(a.label(), &q) {
                             if chip(ui, a.label(), false, ui.available_width()).clicked() {
                                 self.send(Cmd::ButtonSet(slot, ButtonBinding::ProfileSwitch(a)));
                             }
@@ -1270,7 +1273,7 @@ impl App {
                     ui.horizontal(|ui| {
                         ui.add(
                             egui::TextEdit::singleline(&mut self.custom_hotkey)
-                                .hint_text("e.g. Ctrl+Shift+Esc")
+                                .hint_text(tr("e.g. Ctrl+Shift+Esc"))
                                 .desired_width((ui.available_width() - 80.0).max(120.0)),
                         );
                         if chip(ui, "Apply", false, 68.0).clicked() {
@@ -1286,7 +1289,7 @@ impl App {
                         }
                     });
                     for (combo, desc) in HOTKEY_PRESETS {
-                        let label = format!("{combo}  ({desc})");
+                        let label = format!("{combo}  ({})", tr(desc));
                         if q.is_empty() || label.to_lowercase().contains(&q) {
                             if chip(ui, &label, false, ui.available_width()).clicked() {
                                 if let Ok((mods, key)) = buttons::parse_hotkey(combo) {
@@ -1328,7 +1331,7 @@ impl App {
                 BtnCat::Macros => {
                     let macros = self.state.local_macros.clone();
                     if macros.is_empty() {
-                        ui.label(RichText::new("No saved macros yet.").color(muted()).size(12.0));
+                        ui.label(RichText::new(tr("No saved macros yet.")).color(muted()).size(12.0));
                     }
                     for mac in macros {
                         if !q.is_empty() && !mac.name.to_lowercase().contains(&q) {
@@ -1337,7 +1340,7 @@ impl App {
                         ui.horizontal(|ui| {
                             ui.label(
                                 RichText::new(format!(
-                                    "{} ({}, {} steps)",
+                                    "{} ({}, {})",
                                     mac.name,
                                     mac.mode,
                                     mac.steps.len()
@@ -1359,10 +1362,10 @@ impl App {
                         });
                     }
                     ui.add_space(6.0);
-                    ui.label(RichText::new("Create / Edit macro").color(muted()).size(11.5));
+                    ui.label(RichText::new(tr("Create / Edit macro")).color(muted()).size(11.5));
                     ui.add(
                         egui::TextEdit::singleline(&mut self.macro_name)
-                            .hint_text("Macro name")
+                            .hint_text(tr("Macro name"))
                             .desired_width(f32::INFINITY),
                     );
                     let mw = share(ui, 3);
@@ -1384,7 +1387,9 @@ impl App {
                             .desired_width(f32::INFINITY),
                     );
                     ui.label(
-                        RichText::new("Tokens: down:KEY up:KEY tap:KEY mdown:left mup:left scroll:up|down delay:MS")
+                        RichText::new(tr(
+                            "Tokens: down:KEY up:KEY tap:KEY mdown:left mup:left scroll:up|down delay:MS",
+                        ))
                             .color(muted())
                             .size(10.5),
                     );
@@ -1543,13 +1548,13 @@ impl App {
                             .color(hot())
                             .size(30.0),
                     );
-                    ui.label(RichText::new("dpi (X / Y)").color(muted()).size(12.0));
+                    ui.label(RichText::new(tr("dpi (X / Y)")).color(muted()).size(12.0));
                 });
             } else {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(format!("{x_val}")).color(hot()).size(38.0));
                     ui.add_space(2.0);
-                    ui.label(RichText::new("dpi").color(muted()).size(12.0));
+                    ui.label(RichText::new(tr("dpi")).color(muted()).size(12.0));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(RichText::new(format!("stage {stage}")).color(muted()).size(12.0));
                     });
@@ -1570,7 +1575,7 @@ impl App {
 
     fn lighting_tab(&mut self, ui: &mut egui::Ui) {
         if let Some(mut d) = self.dock_draft.clone() {
-            section(ui, &format!("MCHOSE MagDock (FW {})", d.firmware));
+            section(ui, &format!("{} (FW {})", tr("MCHOSE MagDock"), d.firmware));
             card(ui, |ui| {
                 ui.push_id("magdock", |ui| {
                 let mut changed = false;
@@ -1628,7 +1633,7 @@ impl App {
 
                 if d.mode.uses_color() {
                     ui.add_space(6.0);
-                    ui.label(RichText::new("Color").color(ink()).size(13.0));
+                    ui.label(RichText::new(tr("Color")).color(ink()).size(13.0));
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         for sw in DOCK_PALETTE {
@@ -1859,7 +1864,7 @@ impl App {
                 "Sleep",
                 EditableSlider::new("sleep", &mut sleep, sleep_range)
                     .suffix(" min")
-                    .zero_text("off")
+                    .zero_text(&tr("off"))
                     .readout_width(58.0),
             ) {
                 self.send(Cmd::Sleep(sleep));
@@ -1918,11 +1923,13 @@ impl App {
         section(ui, "Windows");
         card(ui, |ui| {
             let mut on = self.autostart;
-            let response = ui.checkbox(&mut on, "Start with Windows");
+            let response = ui.checkbox(&mut on, tr("Start with Windows"));
             ui.label(
-                RichText::new("Registers this exe under HKCU\\...\\Run as mchose-rs, hidden in the tray.")
-                    .color(muted())
-                    .size(11.5),
+                RichText::new(tr(
+                    "Registers this program to start hidden in the tray when you sign in.",
+                ))
+                .color(muted())
+                .size(11.5),
             );
             if response.changed() {
                 match set_autostart(on) {
@@ -1930,9 +1937,9 @@ impl App {
                         self.autostart = on;
                         self.error = None;
                         self.status = Some(if on {
-                            "Will start with Windows".into()
+                            tr("Will start with Windows")
                         } else {
-                            "Removed from Windows startup".into()
+                            tr("Removed from Windows startup")
                         });
                     }
                     Err(e) => self.error = Some(e),
@@ -1940,7 +1947,7 @@ impl App {
             }
             if !self.tray_enabled {
                 ui.label(
-                    RichText::new("Tray is off for this run (--no-tray). Closing the window quits.")
+                    RichText::new(tr("Tray is off for this run. Closing the window quits."))
                         .color(muted())
                         .size(11.5),
                 );
@@ -1953,20 +1960,20 @@ impl App {
             ui.label(RichText::new(&self.state.model).color(ink()).size(13.5));
             ui.label(RichText::new(&self.state.usb_id).color(muted()).size(11.5));
             ui.label(
-                RichText::new(format!("Mouse FW: {}", self.state.firmware))
+                RichText::new(format!("{}: {}", tr("Mouse FW"), self.state.firmware))
                     .color(muted())
                     .size(12.0),
             );
             if !self.state.receiver_fw.is_empty() {
                 ui.label(
-                    RichText::new(format!("Receiver FW: {}", self.state.receiver_fw))
+                    RichText::new(format!("{}: {}", tr("Receiver FW"), self.state.receiver_fw))
                         .color(muted())
                         .size(12.0),
                 );
             }
             if let Some(d) = &self.state.dock {
                 ui.label(
-                    RichText::new(format!("MagDock FW: {}", d.firmware))
+                    RichText::new(format!("{}: {}", tr("MagDock FW"), d.firmware))
                         .color(muted())
                         .size(12.0),
                 );
@@ -1979,7 +1986,11 @@ impl App {
             card(ui, |ui| {
                 for i in 0..ONBOARD_SLOTS {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(format!("Slot {i}")).color(muted()).size(12.0));
+                        ui.label(
+                            RichText::new(format!("{} {}", tr("Slot"), i + 1))
+                                .color(muted())
+                                .size(12.0),
+                        );
                         ui.add(
                             egui::TextEdit::singleline(&mut self.rename_buf[i])
                                 .desired_width((ui.available_width() - 80.0).max(120.0)),
@@ -1997,7 +2008,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.add(
                         egui::TextEdit::singleline(&mut self.new_profile_name)
-                            .hint_text("Profile name")
+                            .hint_text(tr("Profile name"))
                             .desired_width((ui.available_width() - 120.0).max(120.0)),
                     );
                     if chip(ui, "Save current", false, 108.0).clicked()
@@ -2010,7 +2021,7 @@ impl App {
                 });
                 let profiles = self.state.local_profiles.clone();
                 if profiles.is_empty() {
-                    ui.label(RichText::new("No local profiles saved.").color(muted()).size(12.0));
+                    ui.label(RichText::new(tr("No local profiles saved.")).color(muted()).size(12.0));
                 }
                 let active_slot = self.state.profile_index;
                 for p in profiles {
@@ -2075,7 +2086,7 @@ impl App {
                 if self.confirm_factory_reset {
                     ui.horizontal(|ui| {
                         ui.label(
-                            RichText::new("Reset active onboard profile?")
+                            RichText::new(tr("Reset active onboard profile?"))
                                 .color(bad())
                                 .size(12.5),
                         );
@@ -2105,16 +2116,41 @@ fn share(ui: &egui::Ui, n: usize) -> f32 {
     ((ui.available_width() - GAP * (n.max(1) as f32 - 1.0)) / n.max(1) as f32).max(34.0)
 }
 
+fn binding_text(binding: &ButtonBinding, slot: ButtonSlot) -> String {
+    match binding {
+        ButtonBinding::Macro(name) if name.is_empty() => tr("Macro"),
+        ButtonBinding::Macro(name) => format!("{}: {name}", tr("Macro")),
+        other => tr(&other.label_for(slot)),
+    }
+}
+
+fn action_matches(label: &str, query: &str) -> bool {
+    let q = query.to_lowercase();
+    label.to_lowercase().contains(&q) || tr(label).to_lowercase().contains(&q)
+}
+
 fn section(ui: &mut egui::Ui, title: &str) {
-    ui.label(RichText::new(title).color(ink()).strong().size(14.0));
+    let title = tr(title);
+    let cjk = title.chars().any(|c| c as u32 > 0x2E80);
+    let shown = if cjk {
+        title
+    } else {
+        let spaced: String = title
+            .to_uppercase()
+            .chars()
+            .flat_map(|c| [c, ' '])
+            .collect();
+        spaced.trim_end().to_string()
+    };
+    ui.label(RichText::new(shown).color(muted()).size(9.5));
 }
 
 fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     Frame::new()
         .fill(card_bg())
         .stroke(Stroke::new(1.0, line()))
-        .corner_radius(CornerRadius::same(16))
-        .inner_margin(Margin::symmetric(16, 14))
+        .corner_radius(CornerRadius::same(14))
+        .inner_margin(Margin::symmetric(18, 16))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             add(ui)
@@ -2123,6 +2159,9 @@ fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
 }
 
 fn chip(ui: &mut egui::Ui, label: &str, active: bool, width: f32) -> egui::Response {
+    let label = tr(label);
+    let text_w = label.chars().count() as f32 * 7.1 + 22.0;
+    let width = width.max(text_w).min(ui.available_width().max(34.0));
     let id = ui.next_auto_id();
     let hovered = ui.ctx().read_response(id).is_some_and(|r| r.hovered());
     let text = RichText::new(label)
@@ -2143,7 +2182,7 @@ fn chip(ui: &mut egui::Ui, label: &str, active: bool, width: f32) -> egui::Respo
             } else {
                 Stroke::new(1.0, line())
             })
-            .corner_radius(CornerRadius::same(16)),
+            .corner_radius(CornerRadius::same(10)),
     )
 }
 
@@ -2184,7 +2223,7 @@ fn row<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui) -> R) 
     let mut out = None;
     ui.horizontal(|ui| {
         ui.set_min_height(30.0);
-        ui.label(RichText::new(label).color(ink()).size(13.0));
+        ui.label(RichText::new(tr(label)).color(ink()).size(13.0));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             out = Some(add(ui));
         });
@@ -2194,12 +2233,8 @@ fn row<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui) -> R) 
 
 // -------------------------------------------------------------------- main
 
-fn main() -> eframe::Result {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.iter().any(|a| a == "-h" || a == "--help") {
-        println!("mchose-gui [--no-tray] [--start-hidden]");
-        return Ok(());
-    }
+pub fn run(args: Vec<String>) -> eframe::Result {
+    migrate_autostart();
     let launch = Launch {
         tray: !args.iter().any(|a| a == "--no-tray"),
         start_hidden: args.iter().any(|a| a == "--start-hidden"),
@@ -2211,8 +2246,8 @@ fn main() -> eframe::Result {
     };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1040.0, 720.0])
-            .with_min_inner_size([860.0, 560.0])
+            .with_inner_size([560.0, 820.0])
+            .with_min_inner_size([460.0, 520.0])
             .with_title("mchose")
             .with_icon(icon),
         ..Default::default()
@@ -2303,12 +2338,12 @@ fn install_tray(ctx: egui::Context) -> Result<(tray_icon::TrayIcon, Receiver<Tra
 fn tray_menu(state: &Snapshot) -> tray_icon::menu::Menu {
     use tray_icon::menu::{Menu, MenuItem, PredefinedMenuItem};
     let menu = Menu::new();
-    let _ = menu.append(&MenuItem::with_id("show", "Show", true, None));
+    let _ = menu.append(&MenuItem::with_id("show", tr("Show"), true, None));
     let _ = menu.append(&PredefinedMenuItem::separator());
     let profiles_ok = state.present && state.family != Family::G3;
     for i in 0..ONBOARD_SLOTS {
         let name = if state.profile_names[i].is_empty() {
-            format!("Profile {}", i + 1)
+            format!("{} {}", tr("Profile"), i + 1)
         } else {
             state.profile_names[i].clone()
         };
@@ -2326,17 +2361,24 @@ fn tray_menu(state: &Snapshot) -> tray_icon::menu::Menu {
     }
     let _ = menu.append(&PredefinedMenuItem::separator());
     let battery = if state.present {
-        format!(
-            "Battery: {}%{}",
-            state.battery,
-            if state.charging { " charging" } else { "" }
+        i18n::fill(
+            "Battery: {0}",
+            &[&format!(
+                "{}%{}",
+                state.battery,
+                if state.charging {
+                    format!(" {}", tr("charging"))
+                } else {
+                    String::new()
+                }
+            )],
         )
     } else {
-        "Battery: —".into()
+        tr("Battery: —")
     };
     let _ = menu.append(&MenuItem::with_id("battery", battery, false, None));
     let _ = menu.append(&PredefinedMenuItem::separator());
-    let _ = menu.append(&MenuItem::with_id("quit", "Quit", true, None));
+    let _ = menu.append(&MenuItem::with_id("quit", tr("Quit"), true, None));
     menu
 }
 
@@ -2349,23 +2391,32 @@ fn autostart_command() -> Result<String, String> {
 }
 
 fn install_font(ctx: &egui::Context) {
-    let bytes = std::fs::read(r"C:\Windows\Fonts\segoeui.ttf")
+    let mut fonts = egui::FontDefinitions::default();
+    let ui = std::fs::read(r"C:\Windows\Fonts\segoeui.ttf")
         .or_else(|_| std::fs::read(r"C:\Windows\Fonts\arial.ttf"))
         .unwrap_or_default();
-    if bytes.is_empty() {
+    if ui.is_empty() {
         return;
     }
-    let mut fonts = egui::FontDefinitions::default();
     fonts.font_data.insert(
         "ui".to_owned(),
-        std::sync::Arc::new(egui::FontData::from_owned(bytes)),
+        std::sync::Arc::new(egui::FontData::from_owned(ui)),
     );
+    let mut chain = vec!["ui".to_owned()];
+    if i18n::lang() == i18n::Lang::Zh {
+        if let Ok(cjk) = std::fs::read(r"C:\Windows\Fonts\msyh.ttc") {
+            if !cjk.is_empty() {
+                let mut data = egui::FontData::from_owned(cjk);
+                data.index = 0;
+                fonts
+                    .font_data
+                    .insert("cjk".to_owned(), std::sync::Arc::new(data));
+                chain.push("cjk".to_owned());
+            }
+        }
+    }
     for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
-        fonts
-            .families
-            .entry(family)
-            .or_default()
-            .insert(0, "ui".to_owned());
+        fonts.families.insert(family, chain.clone());
     }
     ctx.set_fonts(fonts);
 }
@@ -2376,18 +2427,25 @@ fn appearance_path() -> std::path::PathBuf {
 
 fn load_appearance() {
     let text = std::fs::read_to_string(appearance_path()).unwrap_or_default();
-    let mut light = true;
-    let mut shape = 0u8;
+    let mut light = false;
+    let mut lang = i18n::system_lang();
+    let mut saw_lang = false;
     for line in text.lines() {
         if let Some(v) = line.strip_prefix("light=") {
             light = v != "0";
         }
-        if let Some(v) = line.strip_prefix("shape=") {
-            shape = v.parse().unwrap_or(0);
+        if let Some(v) = line.strip_prefix("lang=") {
+            if let Some(parsed) = i18n::Lang::from_code(v.trim()) {
+                lang = parsed;
+                saw_lang = true;
+            }
         }
     }
+    if !saw_lang {
+        lang = i18n::system_lang();
+    }
     theme::set_light(light);
-    theme::set_shape(shape);
+    i18n::set_lang(lang);
 }
 
 fn save_appearance() {
@@ -2398,11 +2456,29 @@ fn save_appearance() {
     let _ = std::fs::write(
         path,
         format!(
-            "light={}\nshape={}\n",
+            "light={}\nlang={}\n",
             u8::from(theme::is_light()),
-            theme::shape()
+            i18n::lang().code()
         ),
     );
+}
+
+fn migrate_autostart() {
+    let hkcu = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
+    let Ok(key) = hkcu.open_subkey_with_flags(
+        RUN_KEY,
+        winreg::enums::KEY_READ | winreg::enums::KEY_SET_VALUE,
+    ) else {
+        return;
+    };
+    let Ok(value) = key.get_value::<String, _>(RUN_VALUE) else {
+        return;
+    };
+    if value.to_ascii_lowercase().contains("mchose-gui") {
+        if let Ok(cmd) = autostart_command() {
+            let _ = key.set_value(RUN_VALUE, &cmd);
+        }
+    }
 }
 
 fn autostart_enabled() -> bool {

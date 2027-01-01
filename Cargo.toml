@@ -1,6 +1,6 @@
 [package]
 name = "mchose"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2021"
 description = "Configure MCHOSE mice on Windows"
 build = "build.rs"
@@ -29,11 +29,6 @@ winresource = "0.1"
 [[bin]]
 name = "mchose"
 path = "src/main.rs"
-
-[[bin]]
-name = "mchose-gui"
-path = "src/bin/gui.rs"
-required-features = ["gui"]
 
 [profile.release]
 strip = true

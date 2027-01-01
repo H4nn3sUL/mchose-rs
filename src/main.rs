@@ -1,6 +1,148 @@
 //! mchose: configure MCHOSE mice on Windows.
 //!
-//! The protocol was recovered from the M HUB web driver; PROTOCOL.md documents it.
+//! One executable. Double-click opens the window. A command in a terminal
+//! changes the mouse and exits. The protocol is documented in PROTOCOL.md.
+
+#![cfg_attr(
+    all(feature = "gui", windows, not(debug_assertions)),
+    windows_subsystem = "windows"
+)]
+
+#[cfg(feature = "gui")]
+#[path = "gui/mod.rs"]
+mod gui;
+
+#[cfg(feature = "gui")]
+mod con {
+    use std::sync::atomic::{AtomicIsize, Ordering};
+
+    static OUT: AtomicIsize = AtomicIsize::new(0);
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn AttachConsole(pid: u32) -> i32;
+        fn AllocConsole() -> i32;
+        fn FreeConsole() -> i32;
+        fn GetConsoleWindow() -> isize;
+        fn CreateFileA(
+            name: *const i8,
+            access: u32,
+            share: u32,
+            sec: *mut u8,
+            disp: u32,
+            flags: u32,
+            template: isize,
+        ) -> isize;
+        fn WriteFile(h: isize, buf: *const u8, n: u32, written: *mut u32, overlapped: *mut u8) -> i32;
+        fn WriteConsoleW(
+            h: isize,
+            buf: *const u16,
+            n: u32,
+            written: *mut u32,
+            reserved: *mut u8,
+        ) -> i32;
+        fn SetConsoleOutputCP(cp: u32) -> i32;
+        fn GetStdHandle(kind: u32) -> isize;
+    }
+
+    fn usable(handle: isize) -> bool {
+        handle != 0 && handle != -1
+    }
+
+    pub fn parent_console() -> bool {
+        unsafe { GetConsoleWindow() != 0 || AttachConsole(0xFFFF_FFFF) != 0 }
+    }
+
+    pub fn free() {
+        unsafe {
+            FreeConsole();
+        }
+    }
+
+    pub fn prepare() {
+        unsafe {
+            // A redirect (`mchose devices > log.txt`) already has a handle.
+            // Do not replace it with the parent console.
+            let existing = GetStdHandle(0xFFFF_FFF5);
+            if usable(existing) {
+                OUT.store(existing, Ordering::Relaxed);
+                return;
+            }
+            if GetConsoleWindow() == 0 && AttachConsole(0xFFFF_FFFF) == 0 {
+                AllocConsole();
+            }
+            SetConsoleOutputCP(65001);
+            let name = std::ffi::CString::new("CONOUT$").unwrap();
+            let handle = CreateFileA(
+                name.as_ptr(),
+                0x4000_0000 | 0x8000_0000,
+                3,
+                std::ptr::null_mut(),
+                3,
+                0,
+                0,
+            );
+            if usable(handle) {
+                OUT.store(handle, Ordering::Relaxed);
+            }
+        }
+    }
+
+    pub fn write_line(text: &str) {
+        let handle = OUT.load(Ordering::Relaxed);
+        if handle == 0 || handle == -1 {
+            let _ = std::io::Write::write_all(&mut std::io::stdout(), text.as_bytes());
+            let _ = std::io::Write::write_all(&mut std::io::stdout(), b"\n");
+            return;
+        }
+        let mut wide = Vec::with_capacity(text.len() + 2);
+        for unit in text.encode_utf16() {
+            if unit == 0x0A {
+                wide.push(0x0D);
+            }
+            wide.push(unit);
+        }
+        wide.push(0x0D);
+        wide.push(0x0A);
+        let mut wrote = 0u32;
+        unsafe {
+            if WriteConsoleW(
+                handle,
+                wide.as_ptr(),
+                wide.len() as u32,
+                &mut wrote,
+                std::ptr::null_mut(),
+            ) == 0
+            {
+                let bytes = format!("{text}\r\n");
+                WriteFile(
+                    handle,
+                    bytes.as_ptr(),
+                    bytes.len() as u32,
+                    &mut wrote,
+                    std::ptr::null_mut(),
+                );
+            }
+        }
+    }
+}
+
+#[cfg(feature = "gui")]
+macro_rules! println {
+    () => {
+        con::write_line("")
+    };
+    ($($arg:tt)*) => {
+        con::write_line(&format!($($arg)*))
+    };
+}
+
+#[cfg(feature = "gui")]
+macro_rules! eprintln {
+    ($($arg:tt)*) => {
+        con::write_line(&format!($($arg)*))
+    };
+}
 
 use mchose::buttons::{self, ButtonBinding, ButtonSlot, Macro, MacroMode, MacroStep};
 use mchose::device::{self, Family, Mouse};
@@ -18,6 +160,8 @@ use std::process::ExitCode;
 const USAGE: &str = "\
 mchose - configure MCHOSE mice on Windows
 
+  mchose                         open the window, or show info from a terminal
+  mchose gui                     open the window
   mchose info                    device, firmware, battery, link, dock
   mchose show [--raw]            DPI stages, rate, sensor, buttons, sleep
   mchose devices [--debug]       HID interfaces (mice and MagDock)
@@ -84,6 +228,20 @@ Options: --device <hid path>    skip autodetection
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(feature = "gui")]
+    if launch_window(&args) {
+        con::free();
+        return match gui::run(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                con::prepare();
+                eprintln!("mchose: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    #[cfg(feature = "gui")]
+    con::prepare();
     match run(&args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -91,6 +249,18 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+#[cfg(feature = "gui")]
+fn launch_window(args: &[String]) -> bool {
+    if args.iter().any(|a| a == "gui" || a == "--gui") {
+        return true;
+    }
+    if !args.is_empty() && args.iter().all(|a| matches!(a.as_str(), "--no-tray" | "--start-hidden"))
+    {
+        return true;
+    }
+    args.is_empty() && !con::parent_console()
 }
 
 type R = Result<(), String>;
