@@ -30,6 +30,8 @@ mod slider;
 mod theme;
 #[path = "i18n.rs"]
 mod i18n;
+#[path = "subset.rs"]
+mod subset;
 use i18n::tr;
 use slider::EditableSlider;
 
@@ -976,6 +978,7 @@ impl eframe::App for App {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::CancelClose);
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Visible(false));
         }
+        refresh_cjk(ui.ctx(), &self.state.profile_names);
         theme::apply(ui.ctx());
         Frame::new()
             .fill(bg())
@@ -1038,7 +1041,6 @@ impl App {
                                 .clicked()
                             {
                                 i18n::set_lang(lang);
-                                install_font(ui.ctx());
                                 save_appearance();
                             }
                         }
@@ -2255,6 +2257,9 @@ pub fn run(args: Vec<String>) -> eframe::Result {
             .with_min_inner_size([460.0, 520.0])
             .with_title("mchose")
             .with_icon(icon),
+        multisampling: 0,
+        depth_buffer: 0,
+        stencil_buffer: 0,
         ..Default::default()
     };
     eframe::run_native(
@@ -2262,7 +2267,7 @@ pub fn run(args: Vec<String>) -> eframe::Result {
         options,
         Box::new(move |cc| {
             load_appearance();
-            install_font(&cc.egui_ctx);
+            refresh_cjk(&cc.egui_ctx, &[]);
             theme::apply(&cc.egui_ctx);
             cc.egui_ctx.all_styles_mut(|s| {
                 s.spacing.slider_width = 190.0;
@@ -2397,49 +2402,44 @@ fn autostart_command() -> Result<String, String> {
     Ok(format!("\"{}\" --start-hidden", exe.display()))
 }
 
-fn install_font(ctx: &egui::Context) {
-    let mut fonts = egui::FontDefinitions::default();
-    let mut chain = Vec::new();
-    if let Some(ui) = read_font(&[
-        r"C:\Windows\Fonts\segoeui.ttf",
-        r"C:\Windows\Fonts\arial.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-        "/System/Library/Fonts/Supplemental/Arial.ttf",
-        "/Library/Fonts/Arial.ttf",
-    ]) {
-        fonts.font_data.insert(
-            "ui".to_owned(),
-            std::sync::Arc::new(egui::FontData::from_owned(ui)),
-        );
-        chain.push("ui".to_owned());
-    }
-    // Always, not only in Chinese. Profile names and the 中文 label are CJK
-    // even when the UI language is English. egui cannot parse a TTC, so a
-    // collection is unpacked to one face before it is installed.
-    if let Some(cjk) = load_cjk() {
-        fonts
-            .font_data
-            .insert("cjk".to_owned(), std::sync::Arc::new(egui::FontData::from_owned(cjk)));
-        chain.push("cjk".to_owned());
-    }
-    if chain.is_empty() {
+fn refresh_cjk(ctx: &egui::Context, names: &[String]) {
+    let needed = cjk_needed(names);
+    let mut covered = CJK_COVERED.lock().unwrap_or_else(|e| e.into_inner());
+    if !covered.is_empty() && needed.chars().all(|c| covered.contains(c)) {
         return;
     }
-    for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
-        fonts.families.insert(family, chain.clone());
+    if let Some(bytes) = load_cjk_subset(&needed) {
+        let mut fonts = egui::FontDefinitions::default();
+        fonts.font_data.insert(
+            "cjk".to_owned(),
+            std::sync::Arc::new(egui::FontData::from_owned(bytes)),
+        );
+        for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+            fonts
+                .families
+                .entry(family)
+                .or_default()
+                .push("cjk".to_owned());
+        }
+        ctx.set_fonts(fonts);
     }
-    ctx.set_fonts(fonts);
+    *covered = needed;
 }
 
-fn read_font(paths: &[&str]) -> Option<Vec<u8>> {
-    paths.iter().find_map(|path| {
-        let bytes = std::fs::read(path).ok()?;
-        if bytes.is_empty() { None } else { Some(bytes) }
-    })
+fn cjk_needed(names: &[String]) -> String {
+    let mut raw = i18n::glyph_text();
+    for name in names {
+        raw.push_str(name);
+    }
+    let mut chars: Vec<char> = raw.chars().filter(|c| (*c as u32) > 127).collect();
+    chars.sort_unstable();
+    chars.dedup();
+    chars.into_iter().collect()
 }
 
-fn load_cjk() -> Option<Vec<u8>> {
+static CJK_COVERED: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+fn load_cjk_subset(chars: &str) -> Option<Vec<u8>> {
     const PATHS: &[&str] = &[
         r"C:\Windows\Fonts\msyh.ttc",
         r"C:\Windows\Fonts\msyh.ttf",
@@ -2453,22 +2453,16 @@ fn load_cjk() -> Option<Vec<u8>> {
         "/System/Library/Fonts/PingFang.ttc",
         "/System/Library/Fonts/Hiragino Sans GB.ttc",
     ];
-    PATHS.iter().find_map(|path| font_file(path))
+    PATHS.iter().find_map(|path| subset::subset_file(path, chars))
 }
 
-fn font_file(path: &str) -> Option<Vec<u8>> {
-    let bytes = std::fs::read(path).ok()?;
-    if bytes.starts_with(b"ttcf") {
-        return extract_sfnt(&bytes, 0);
-    }
-    if bytes.len() > 12 { Some(bytes) } else { None }
-}
-
+#[cfg(test)]
 fn be16(data: &[u8], at: usize) -> Option<u16> {
     let b = data.get(at..at + 2)?;
     Some(u16::from_be_bytes([b[0], b[1]]))
 }
 
+#[cfg(test)]
 fn be32(data: &[u8], at: usize) -> Option<u32> {
     let b = data.get(at..at + 4)?;
     Some(u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
@@ -2476,6 +2470,7 @@ fn be32(data: &[u8], at: usize) -> Option<u32> {
 
 /// Pull one face out of a TrueType collection. egui parses a single sfnt only;
 /// handing it the TTC makes every CJK glyph draw as `?`.
+#[cfg(test)]
 fn extract_sfnt(data: &[u8], index: u32) -> Option<Vec<u8>> {
     if data.len() < 12 || &data[..4] != b"ttcf" {
         return None;

@@ -8,7 +8,7 @@ One program for MCHOSE mice. DPI, polling rate, buttons, lighting and MagDock, w
 
 Unofficial. Not made by, affiliated with, or endorsed by MCHOSE.
 
-[Download 1.4.0](https://github.com/H4nn3sUL/mchose-rs/releases/tag/v1.4.0)
+[Download 1.5.0](https://github.com/H4nn3sUL/mchose-rs/releases/tag/v1.5.0)
 
 <img src="docs/window.png" width="360" alt="mchose window">
 
@@ -40,11 +40,11 @@ The page is the narrow black-and-white controls: DPI, polling rate, sensor toggl
 
 ## Install
 
-Download the zip for your system from [Releases](https://github.com/H4nn3sUL/mchose-rs/releases).
+Download the portable file for your system from [Releases](https://github.com/H4nn3sUL/mchose-rs/releases). No installer.
 
-- `mchose-rs-windows-x64.zip` contains `mchose.exe`
-- `mchose-rs-linux-x64.zip` contains `mchose` and the udev rule
-- `mchose-rs-macos-arm64.zip` and `mchose-rs-macos-x64.zip` contain `mchose`
+- `mchose-windows-x64.exe`
+- `mchose-linux-x64`
+- `mchose-macos`
 
 On Linux, install `70-mchose.rules` so your user can open the hidraw node, then replug the mouse. `install.sh` does that.
 

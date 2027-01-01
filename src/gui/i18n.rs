@@ -108,6 +108,21 @@ pub fn tr(en: &str) -> String {
         .unwrap_or_else(|| en.to_string())
 }
 
+/// Every picker label and translation, so the CJK subset can be built once.
+pub fn glyph_text() -> String {
+    let mut out = String::new();
+    for lang in Lang::ALL {
+        out.push_str(lang.native_name());
+    }
+    for table in [DE, ZH, FR, ES] {
+        for (key, value) in table.iter() {
+            out.push_str(key);
+            out.push_str(value);
+        }
+    }
+    out
+}
+
 pub fn fill(template: &str, parts: &[&str]) -> String {
     let mut s = tr(template);
     for (i, part) in parts.iter().enumerate() {
