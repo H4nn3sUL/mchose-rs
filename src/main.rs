@@ -12,7 +12,7 @@
 #[path = "gui/mod.rs"]
 mod gui;
 
-#[cfg(feature = "gui")]
+#[cfg(all(feature = "gui", windows))]
 mod con {
     use std::sync::atomic::{AtomicIsize, Ordering};
 
@@ -127,7 +127,7 @@ mod con {
     }
 }
 
-#[cfg(feature = "gui")]
+#[cfg(all(feature = "gui", windows))]
 macro_rules! println {
     () => {
         con::write_line("")
@@ -137,7 +137,7 @@ macro_rules! println {
     };
 }
 
-#[cfg(feature = "gui")]
+#[cfg(all(feature = "gui", windows))]
 macro_rules! eprintln {
     ($($arg:tt)*) => {
         con::write_line(&format!($($arg)*))
@@ -158,10 +158,11 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 const USAGE: &str = "\
-mchose - configure MCHOSE mice on Windows
+mchose - configure MCHOSE mice on Windows, Linux and macOS
 
   mchose                         open the window, or show info from a terminal
   mchose gui                     open the window
+  mchose web                     local page for Firefox and every other browser
   mchose info                    device, firmware, battery, link, dock
   mchose show [--raw]            DPI stages, rate, sensor, buttons, sleep
   mchose devices [--debug]       HID interfaces (mice and MagDock)
@@ -228,7 +229,7 @@ Options: --device <hid path>    skip autodetection
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    #[cfg(feature = "gui")]
+    #[cfg(all(feature = "gui", windows))]
     if launch_window(&args) {
         con::free();
         return match gui::run(args) {
@@ -240,7 +241,17 @@ fn main() -> ExitCode {
             }
         };
     }
-    #[cfg(feature = "gui")]
+    #[cfg(all(feature = "gui", not(windows)))]
+    if launch_window(&args) {
+        return match gui::run(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("mchose: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    #[cfg(all(feature = "gui", windows))]
     con::prepare();
     match run(&args) {
         Ok(()) => ExitCode::SUCCESS,
@@ -251,16 +262,22 @@ fn main() -> ExitCode {
     }
 }
 
-#[cfg(feature = "gui")]
-fn launch_window(args: &[String]) -> bool {
+fn wants_window(args: &[String]) -> bool {
     if args.iter().any(|a| a == "gui" || a == "--gui") {
         return true;
     }
-    if !args.is_empty() && args.iter().all(|a| matches!(a.as_str(), "--no-tray" | "--start-hidden"))
-    {
-        return true;
-    }
-    args.is_empty() && !con::parent_console()
+    !args.is_empty() && args.iter().all(|a| matches!(a.as_str(), "--no-tray" | "--start-hidden"))
+}
+
+#[cfg(all(feature = "gui", windows))]
+fn launch_window(args: &[String]) -> bool {
+    wants_window(args) || (args.is_empty() && !con::parent_console())
+}
+
+#[cfg(all(feature = "gui", not(windows)))]
+fn launch_window(args: &[String]) -> bool {
+    use std::io::IsTerminal;
+    wants_window(args) || (args.is_empty() && !std::io::stdout().is_terminal())
 }
 
 type R = Result<(), String>;
@@ -289,6 +306,9 @@ fn run(args: &[String]) -> R {
     if matches!(command, "-h" | "--help" | "help") {
         print!("{USAGE}");
         return Ok(());
+    }
+    if command == "web" {
+        return mchose::web::serve();
     }
     if command == "devices" {
         return devices(debug_flag);

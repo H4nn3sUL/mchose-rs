@@ -13,7 +13,9 @@
 //! only exposes the usage page of the collection it opened.
 
 use std::collections::BTreeMap;
-use std::ffi::{c_void, CString};
+use std::ffi::CString;
+#[cfg(windows)]
+use std::ffi::c_void;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -249,11 +251,18 @@ fn with_api<T>(f: impl FnOnce(&mut hidapi::HidApi) -> io::Result<T>) -> io::Resu
     f(&mut api)
 }
 
-/// ERROR_INVALID_FUNCTION (1) and ERROR_GEN_FAILURE (31) are the Windows
-/// equivalents of a hidraw EPIPE stall. 32 is ERROR_SHARING_VIOLATION, which
-/// happens to equal `libc::EPIPE` on Windows and must not be treated as one.
+/// A stalled feature report. On Windows that is ERROR_INVALID_FUNCTION (1) or
+/// ERROR_GEN_FAILURE (31). 32 is ERROR_SHARING_VIOLATION there and must not be
+/// treated as EPIPE. On Linux and macOS, 32 is EPIPE.
 fn is_stall_code(code: Option<i32>) -> bool {
-    matches!(code, Some(1) | Some(31))
+    #[cfg(windows)]
+    {
+        matches!(code, Some(1) | Some(31))
+    }
+    #[cfg(not(windows))]
+    {
+        matches!(code, Some(32))
+    }
 }
 
 fn is_stall_text(message: &str) -> bool {
@@ -261,6 +270,8 @@ fn is_stall_text(message: &str) -> bool {
     message.contains("not functioning")
         || message.contains("incorrect function")
         || message.contains("invalid function")
+        || message.contains("broken pipe")
+        || message.contains("epipe")
 }
 
 fn to_io(err: hidapi::HidError) -> io::Error {
@@ -274,13 +285,23 @@ fn classify(error: io::Error) -> io::Error {
     if is_stall_code(error.raw_os_error()) || is_stall_text(&error.to_string()) {
         return io::Error::new(io::ErrorKind::BrokenPipe, error.to_string());
     }
-    // ERROR_ACCESS_DENIED
-    if error.raw_os_error() == Some(5) {
+    let denied = {
+        #[cfg(windows)]
+        {
+            error.raw_os_error() == Some(5)
+        }
+        #[cfg(not(windows))]
+        {
+            error.raw_os_error() == Some(13)
+        }
+    };
+    if denied {
         return io::Error::new(io::ErrorKind::PermissionDenied, error.to_string());
     }
     error
 }
 
+#[cfg(windows)]
 fn read_report_descriptor(path: &str) -> Vec<u8> {
     use std::os::windows::ffi::OsStrExt;
     let wide: Vec<u16> = std::ffi::OsStr::new(path)
@@ -321,17 +342,47 @@ fn read_report_descriptor(path: &str) -> Vec<u8> {
     }
 }
 
+#[cfg(not(windows))]
+fn read_report_descriptor(path: &str) -> Vec<u8> {
+    #[cfg(target_os = "linux")]
+    {
+        let name = std::path::Path::new(path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("");
+        if name.is_empty() {
+            return Vec::new();
+        }
+        let sys = format!("/sys/class/hidraw/{name}/device/report_descriptor");
+        return std::fs::read(sys).unwrap_or_default();
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = path;
+        Vec::new()
+    }
+}
+
+#[cfg(windows)]
 type HANDLE = *mut c_void;
 
+#[cfg(windows)]
 const GENERIC_READ: u32 = 0x8000_0000;
+#[cfg(windows)]
 const FILE_SHARE_READ: u32 = 0x1;
+#[cfg(windows)]
 const FILE_SHARE_WRITE: u32 = 0x2;
+#[cfg(windows)]
 const OPEN_EXISTING: u32 = 3;
+#[cfg(windows)]
 const FILE_ATTRIBUTE_NORMAL: u32 = 0x80;
 /// `CTL_CODE(FILE_DEVICE_KEYBOARD, 100, METHOD_NEITHER, FILE_ANY_ACCESS)`.
+#[cfg(windows)]
 const IOCTL_HID_GET_REPORT_DESCRIPTOR: u32 = 0x000B_0193;
+#[cfg(windows)]
 const INVALID_HANDLE_VALUE: HANDLE = -1isize as HANDLE;
 
+#[cfg(windows)]
 #[link(name = "kernel32")]
 extern "system" {
     fn CreateFileW(
@@ -410,6 +461,7 @@ mod tests {
         assert!(select_config(vec![listed("only-ff0b", 0x4016, 0xFF0B, 0x01, 1)]).is_empty());
     }
 
+    #[cfg(windows)]
     #[test]
     fn stall_codes_are_not_sharing_violation() {
         assert!(is_stall_code(Some(1)));

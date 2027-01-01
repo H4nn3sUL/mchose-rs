@@ -75,10 +75,22 @@ pub fn lang() -> Lang {
 }
 
 pub fn system_lang() -> Lang {
-    extern "system" {
-        fn GetUserDefaultUILanguage() -> u16;
+    #[cfg(windows)]
+    {
+        extern "system" {
+            fn GetUserDefaultUILanguage() -> u16;
+        }
+        return Lang::from_windows(unsafe { GetUserDefaultUILanguage() });
     }
-    Lang::from_windows(unsafe { GetUserDefaultUILanguage() })
+    #[cfg(not(windows))]
+    {
+        let raw = std::env::var("LC_ALL")
+            .or_else(|_| std::env::var("LC_MESSAGES"))
+            .or_else(|_| std::env::var("LANG"))
+            .unwrap_or_default();
+        let code = raw.split(['_', '.', '@']).next().unwrap_or("");
+        Lang::from_code(code).unwrap_or(Lang::En)
+    }
 }
 
 pub fn tr(en: &str) -> String {

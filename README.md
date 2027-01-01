@@ -4,35 +4,49 @@
 
 # mchose-rs
 
-One Windows program for MCHOSE mice. DPI, polling rate, buttons, lighting and MagDock, without the Electron driver.
+One program for MCHOSE mice. DPI, polling rate, buttons, lighting and MagDock, without the Electron driver.
 
 Unofficial. Not made by, affiliated with, or endorsed by MCHOSE.
 
-[Download 1.2.0](https://github.com/H4nn3sUL/mchose-rs/releases/tag/v1.2.0)
+[Download 1.3.0](https://github.com/H4nn3sUL/mchose-rs/releases/tag/v1.3.0)
+
+<img src="docs/window.png" width="360" alt="mchose window">
 
 </div>
 
 ## What you get
 
-`mchose.exe` is the whole program.
+One executable. Double-click it and the window opens. Closing the window leaves it in the tray. From a terminal, the same file takes a command, prints the result, and exits. There is no second executable, no service, no telemetry, and no Zadig driver.
 
-Double-click it and the window opens. Closing the window leaves it in the tray. From a terminal, the same file takes a command, prints the result, and exits. There is no second executable, no service, no telemetry, and no Zadig driver.
+Windows, Linux and macOS. The browser page works in Chromium with no install, and in Firefox when `mchose web` is running.
 
-Settings, the one-time config backup, presets and the frame log live in `%APPDATA%\mchose-rs`.
-
-This build is Windows only.
+Settings, the one-time config backup, presets and the frame log live in the app data folder: `%APPDATA%\mchose-rs` on Windows, `~/.config/mchose-rs` elsewhere.
 
 ## Window
 
 The layout is the narrow 1.0 window: the mouse name on top, onboard slots, then Buttons, DPI, Lighting, Performance and Other. There is no mouse picture.
 
-Light and Dark are black and white. The choice is saved in `%APPDATA%\mchose-rs\ui.conf`. The first launch is dark.
+Light and Dark are black and white. The choice is saved in `ui.conf`. The first launch is dark.
 
-The window language follows Windows the first time, then stays where you set it. English, Deutsch, 中文, Français and Español. Commands in the terminal stay English, so a script does not change when the window language does.
+The window language follows the system the first time, then stays where you set it. English, Deutsch, 中文, Français and Español. The language name 中文 is drawn with a CJK fallback font, so it is not a row of question marks. Commands in the terminal stay English.
+
+## Web
+
+[Open the page](https://h4nn3sul.github.io/mchose-rs/).
+
+Chrome, Edge, Opera and Brave use WebHID. Pick the MCHOSE interface, not the boot mouse. Firefox has no WebHID. Run `mchose web` and open http://127.0.0.1:9847. That local page uses the same protocol code as the desktop program, so Firefox, Safari and the rest work while it is running.
+
+The page is the narrow black-and-white controls: DPI, polling rate, sensor toggles, sleep, profiles and L7 lighting. It does not draw a mouse.
 
 ## Install
 
-Download `mchose-rs-windows-x64.zip` from [Releases](https://github.com/H4nn3sUL/mchose-rs/releases). It contains `mchose.exe`.
+Download the zip for your system from [Releases](https://github.com/H4nn3sUL/mchose-rs/releases).
+
+- `mchose-rs-windows-x64.zip` contains `mchose.exe`
+- `mchose-rs-linux-x64.zip` contains `mchose` and the udev rule
+- `mchose-rs-macos-arm64.zip` and `mchose-rs-macos-x64.zip` contain `mchose`
+
+On Linux, install `70-mchose.rules` so your user can open the hidraw node, then replug the mouse. `install.sh` does that.
 
 From source:
 
@@ -40,25 +54,25 @@ From source:
 cargo build --release --features gui
 ```
 
-The release build has no console window when you double-click it. The executable carries the icon.
+The release build has no console window when you double-click it on Windows. The executable carries the icon.
 
 ## Use
 
 ```sh
 mchose
 mchose gui
+mchose web
 mchose info
 mchose show
 mchose devices
-mchose devices --debug
 mchose dpi 1600
 mchose rate 8000
 mchose --help
 ```
 
-`mchose` with no arguments opens the window when you start it from Explorer. In a terminal it prints device info, same as `mchose info`. `mchose gui` always opens the window. `--start-hidden` is what "Start with Windows" registers. The tray menu has Show, the three onboard slots, battery, and Quit.
+`mchose` with no arguments opens the window when you start it from a file manager. In a terminal it prints device info, same as `mchose info`. `mchose gui` always opens the window. `--start-hidden` is what "start at login" registers.
 
-The first write saves the original config once to `%APPDATA%\mchose-rs\config.original.bin`. `mchose restore` puts it back. Nothing here writes firmware. A command that prints a result changed the mouse. A command that could not is an error.
+The first write saves the original config once. `mchose restore` puts it back. Nothing here writes firmware. A command that prints a result changed the mouse. A command that could not is an error.
 
 ## Mice
 

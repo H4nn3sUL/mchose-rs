@@ -395,6 +395,10 @@ mod tests {
         );
     }
 
+    /// Windows error 32 is a sharing violation, not EPIPE. On Linux the same
+    /// number is EPIPE and Rust reports it as BrokenPipe, which `refused`
+    /// correctly treats as unsupported.
+    #[cfg(windows)]
     #[test]
     fn sharing_violation_is_not_an_unsupported_mouse() {
         let g3 = node("busy");

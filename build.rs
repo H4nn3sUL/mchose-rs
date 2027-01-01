@@ -51,11 +51,23 @@ fn main() {
     );
     fs::write(out_dir.join("tray_icon.rs"), tray_rs).expect("write tray_icon.rs");
 
+    embed_windows_icon(&ico_path);
+}
+
+fn embed_windows_icon(ico_path: &PathBuf) {
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
-    if target_os == "windows" {
+    if target_os != "windows" {
+        return;
+    }
+    #[cfg(windows)]
+    {
         let mut res = winresource::WindowsResource::new();
         res.set_icon(ico_path.to_str().expect("icon path is utf-8"));
         res.compile()
             .unwrap_or_else(|e| panic!("embedding the Windows icon failed: {e}"));
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = ico_path;
     }
 }

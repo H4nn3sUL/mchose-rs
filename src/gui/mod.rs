@@ -1920,10 +1920,15 @@ impl App {
     // ----------------------------------------------------------- Tab: Other
 
     fn other_tab(&mut self, ui: &mut egui::Ui) {
-        section(ui, "Windows");
+        section(ui, "System");
         card(ui, |ui| {
             let mut on = self.autostart;
-            let response = ui.checkbox(&mut on, tr("Start with Windows"));
+            let start_label = if cfg!(windows) {
+                "Start with Windows"
+            } else {
+                "Start at login"
+            };
+            let response = ui.checkbox(&mut on, tr(start_label));
             ui.label(
                 RichText::new(tr(
                     "Registers this program to start hidden in the tray when you sign in.",
@@ -2382,7 +2387,9 @@ fn tray_menu(state: &Snapshot) -> tray_icon::menu::Menu {
     menu
 }
 
+#[cfg(windows)]
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+#[cfg(windows)]
 const RUN_VALUE: &str = "mchose-rs";
 
 fn autostart_command() -> Result<String, String> {
@@ -2392,33 +2399,59 @@ fn autostart_command() -> Result<String, String> {
 
 fn install_font(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
-    let ui = std::fs::read(r"C:\Windows\Fonts\segoeui.ttf")
-        .or_else(|_| std::fs::read(r"C:\Windows\Fonts\arial.ttf"))
-        .unwrap_or_default();
-    if ui.is_empty() {
-        return;
+    let mut chain = Vec::new();
+    if let Some(ui) = read_font(&[
+        r"C:\Windows\Fonts\segoeui.ttf",
+        r"C:\Windows\Fonts\arial.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        "/System/Library/Fonts/Supplemental/Arial.ttf",
+        "/Library/Fonts/Arial.ttf",
+    ]) {
+        fonts.font_data.insert(
+            "ui".to_owned(),
+            std::sync::Arc::new(egui::FontData::from_owned(ui)),
+        );
+        chain.push("ui".to_owned());
     }
-    fonts.font_data.insert(
-        "ui".to_owned(),
-        std::sync::Arc::new(egui::FontData::from_owned(ui)),
-    );
-    let mut chain = vec!["ui".to_owned()];
-    if i18n::lang() == i18n::Lang::Zh {
-        if let Ok(cjk) = std::fs::read(r"C:\Windows\Fonts\msyh.ttc") {
-            if !cjk.is_empty() {
-                let mut data = egui::FontData::from_owned(cjk);
-                data.index = 0;
-                fonts
-                    .font_data
-                    .insert("cjk".to_owned(), std::sync::Arc::new(data));
-                chain.push("cjk".to_owned());
-            }
-        }
+    // Always, not only in Chinese. The language picker shows 中文 in every language.
+    if let Some(cjk) = read_font(&[
+        r"C:\Windows\Fonts\msyh.ttc",
+        r"C:\Windows\Fonts\msyh.ttf",
+        r"C:\Windows\Fonts\simsun.ttc",
+        r"C:\Windows\Fonts\msgothic.ttc",
+        r"C:\Windows\Fonts\malgun.ttf",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+        "/System/Library/Fonts/PingFang.ttc",
+        "/System/Library/Fonts/Hiragino Sans GB.ttc",
+    ]) {
+        let mut data = egui::FontData::from_owned(cjk);
+        data.index = 0;
+        fonts
+            .font_data
+            .insert("cjk".to_owned(), std::sync::Arc::new(data));
+        chain.push("cjk".to_owned());
+    }
+    if chain.is_empty() {
+        return;
     }
     for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
         fonts.families.insert(family, chain.clone());
     }
     ctx.set_fonts(fonts);
+}
+
+fn read_font(paths: &[&str]) -> Option<Vec<u8>> {
+    paths.iter().find_map(|path| {
+        let bytes = std::fs::read(path).ok()?;
+        if bytes.is_empty() {
+            None
+        } else {
+            Some(bytes)
+        }
+    })
 }
 
 fn appearance_path() -> std::path::PathBuf {
@@ -2464,44 +2497,111 @@ fn save_appearance() {
 }
 
 fn migrate_autostart() {
-    let hkcu = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
-    let Ok(key) = hkcu.open_subkey_with_flags(
-        RUN_KEY,
-        winreg::enums::KEY_READ | winreg::enums::KEY_SET_VALUE,
-    ) else {
-        return;
-    };
-    let Ok(value) = key.get_value::<String, _>(RUN_VALUE) else {
-        return;
-    };
-    if value.to_ascii_lowercase().contains("mchose-gui") {
-        if let Ok(cmd) = autostart_command() {
-            let _ = key.set_value(RUN_VALUE, &cmd);
+    #[cfg(windows)]
+    {
+        let hkcu = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
+        let Ok(key) = hkcu.open_subkey_with_flags(
+            RUN_KEY,
+            winreg::enums::KEY_READ | winreg::enums::KEY_SET_VALUE,
+        ) else {
+            return;
+        };
+        let Ok(value) = key.get_value::<String, _>(RUN_VALUE) else {
+            return;
+        };
+        if value.to_ascii_lowercase().contains("mchose-gui") {
+            if let Ok(cmd) = autostart_command() {
+                let _ = key.set_value(RUN_VALUE, &cmd);
+            }
         }
     }
 }
 
 fn autostart_enabled() -> bool {
-    let hkcu = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
-    let Ok(key) = hkcu.open_subkey_with_flags(RUN_KEY, winreg::enums::KEY_READ) else {
-        return false;
-    };
-    matches!(key.get_value::<String, _>(RUN_VALUE), Ok(v) if !v.is_empty())
+    #[cfg(windows)]
+    {
+        let hkcu = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
+        let Ok(key) = hkcu.open_subkey_with_flags(RUN_KEY, winreg::enums::KEY_READ) else {
+            return false;
+        };
+        return matches!(key.get_value::<String, _>(RUN_VALUE), Ok(v) if !v.is_empty());
+    }
+    #[cfg(not(windows))]
+    {
+        login_path().is_file()
+    }
 }
 
 fn set_autostart(on: bool) -> Result<(), String> {
-    let hkcu = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
-    let key = hkcu
-        .open_subkey_with_flags(RUN_KEY, winreg::enums::KEY_SET_VALUE)
-        .map_err(|e| format!("open Run key: {e}"))?;
-    if on {
-        key.set_value(RUN_VALUE, &autostart_command()?)
-            .map_err(|e| format!("write Run key: {e}"))
-    } else {
-        match key.delete_value(RUN_VALUE) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(format!("remove Run key: {e}")),
+    #[cfg(windows)]
+    {
+        let hkcu = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
+        let key = hkcu
+            .open_subkey_with_flags(RUN_KEY, winreg::enums::KEY_SET_VALUE)
+            .map_err(|e| format!("open Run key: {e}"))?;
+        return if on {
+            key.set_value(RUN_VALUE, &autostart_command()?)
+                .map_err(|e| format!("write Run key: {e}"))
+        } else {
+            match key.delete_value(RUN_VALUE) {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(format!("remove Run key: {e}")),
+            }
+        };
+    }
+    #[cfg(not(windows))]
+    {
+        let path = login_path();
+        if !on {
+            match std::fs::remove_file(&path) {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(format!("remove login item: {e}")),
+            }
+        } else if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("login folder: {e}"))?;
+            std::fs::write(&path, login_file(&autostart_command()?))
+                .map_err(|e| format!("write login item: {e}"))
+        } else {
+            Err("no home directory".into())
         }
+    }
+}
+
+#[cfg(not(windows))]
+fn login_path() -> std::path::PathBuf {
+    let home = dirs::home_dir().unwrap_or_default();
+    #[cfg(target_os = "macos")]
+    {
+        home.join("Library/LaunchAgents/rs.mchose.plist")
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        home.join(".config/autostart/mchose.desktop")
+    }
+}
+
+#[cfg(not(windows))]
+fn login_file(command: &str) -> String {
+    let exe = command.trim_matches('"').trim_end_matches(" --start-hidden");
+    #[cfg(target_os = "macos")]
+    {
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>rs.mchose</string>
+<key>ProgramArguments</key><array><string>{exe}</string><string>--start-hidden</string></array>
+<key>RunAtLoad</key><true/>
+</dict></plist>
+"#
+        )
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        format!(
+            "[Desktop Entry]\nType=Application\nName=mchose\nExec={command}\nX-GNOME-Autostart-enabled=true\n"
+        )
     }
 }

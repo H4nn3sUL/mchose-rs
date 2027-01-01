@@ -1,4 +1,4 @@
-name: Windows
+name: Release
 
 on:
   push:
@@ -9,25 +9,69 @@ permissions:
   contents: write
 
 jobs:
-  windows:
-    runs-on: windows-latest
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            artifact: mchose-rs-windows-x64
+            bin: target/release/mchose.exe
+          - os: ubuntu-latest
+            artifact: mchose-rs-linux-x64
+            bin: target/release/mchose
+          - os: macos-latest
+            artifact: mchose-rs-macos-arm64
+            bin: target/aarch64-apple-darwin/release/mchose
+            target: aarch64-apple-darwin
+          - os: macos-latest
+            artifact: mchose-rs-macos-x64
+            bin: target/x86_64-apple-darwin/release/mchose
+            target: x86_64-apple-darwin
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - name: Extra target
+        if: matrix.target != ''
+        run: rustup target add ${{ matrix.target }}
+      - name: Linux libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libxdo-dev libayatana-appindicator3-dev libx11-dev libxcb1-dev libxkbcommon-dev libgl1-mesa-dev libwayland-dev
       - name: Test
-        run: cargo test --features gui
+        run: cargo test --features gui ${{ matrix.target && format('--target {0}', matrix.target) || '' }}
       - name: Release build
-        run: cargo build --release --features gui
+        run: cargo build --release --features gui ${{ matrix.target && format('--target {0}', matrix.target) || '' }}
       - name: Package
         if: startsWith(github.ref, 'refs/tags/v')
-        shell: pwsh
+        shell: bash
         run: |
-          New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item target/release/mchose.exe dist/
-          Compress-Archive -Path dist/* -DestinationPath mchose-rs-windows-x64.zip
-      - name: Publish
+          mkdir -p dist
+          cp "${{ matrix.bin }}" dist/
+          if [ "${{ runner.os }}" = "Linux" ]; then cp 70-mchose.rules dist/; fi
+          cd dist
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            powershell -Command "Compress-Archive -Path * -DestinationPath ../${{ matrix.artifact }}.zip"
+          else
+            zip -r ../${{ matrix.artifact }}.zip .
+          fi
+      - uses: actions/upload-artifact@v4
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
         with:
-          files: mchose-rs-windows-x64.zip
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.artifact }}.zip
+
+  publish:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/**/*.zip
           generate_release_notes: true
